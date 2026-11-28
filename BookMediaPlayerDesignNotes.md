@@ -1,65 +1,59 @@
-# BookMediaPlayer — Design Notes
+# BookMediaPlayer — Design Notes and Implementation Status
 
 ## App Description
 
-An Android app for playing long-form audio (audiobooks, lectures, podcasts) in
-MP3 and other common audio formats. The core feature is per-book playback
-position tracking — the app remembers exactly where you stopped in every book
-and resumes from that point automatically.
+BookMediaPlayer is an Android app for long-form audio such as audiobooks,
+lectures, and podcasts. The implemented foundation imports audio files, folders,
+and M3U/M3U8 playlists, plays them with Media3, and saves playback position per
+library entry.
 
-**Main screen (Library):** a simple list of every book the user has opened,
-each row showing the title and a bit of progress info (e.g. elapsed/total time
-or percent complete, last-played date). The currently active (or most recently
-played) book is always pinned at the top of the list, with the remaining books
-ordered by how recently they were played (`lastPlayedAt` descending).
+**Current Library screen:** a `Scaffold` with the book list as content, a `+` FAB
+(`floatingActionButton` slot) that opens a `ModalBottomSheet` with the three
+import options, and — whenever a book is active — a mini-player `bottomBar`
+showing the title, play/pause, -30s/+30s seek buttons, and a thin progress bar.
+The active book is pinned first in the list; other books remain ordered by
+most recently played, with never-played entries after played entries. Each
+row is an `ElevatedCard` with a three-dot menu (reset progress / remove book,
+with a confirmation dialog for removal) and, when duration is known, a
+progress bar plus "time remaining" text. Displayed titles strip known audio
+extensions and replace underscores with spaces. The app uses Material You
+dynamic color (`dynamicLightColorScheme`/`dynamicDarkColorScheme`).
 
-**Opening a new book:** the user browses and picks one of:
-- a single audio file (one-shot book)
-- a folder containing audio files (treated as one book, tracks played in
-  natural filename order)
-- a playlist file (e.g. `.m3u`) inside a picked folder (picking the parent
-  folder via SAF is required so the app has read access to the referenced
-  audio files)
+**Current import and playback flow:** users pick a single audio file, a
+folder, or a playlist from the FAB's bottom sheet. Imports create library
+entries but do not start playback. Selecting a library entry starts or
+resumes it; the mini-player bar also lets the user toggle play/pause and seek
+±30s without leaving the Library screen. The same source can be imported more
+than once as independent entries. When switching books, the current position
+is saved and the new book starts automatically.
 
-Whichever is picked gets added to the library as a new book entry and becomes
-the active book. The same file/folder/playlist can be opened again later as a
-separate, independent book entry (e.g. to track a second listen-through) —
-each entry has its own resume position. If another book is currently playing
-when the user opens a different book, the current book's position is saved and
-playback pauses before switching to and auto-resuming the newly selected book.
+Resume uses the saved track and position. After more than 3 hours, playback
+backs up 5 seconds; after more than 3 days, it backs up 15 seconds. The target
+is clamped to the start of the current track.
 
-Opening an existing library entry silently resumes playback from its saved
-position — no confirmation prompt. To re-orient the listener after a break,
-resuming automatically backs up a little from the saved position based on how
-long it's been since `lastPlayedAt`:
-- more than 3 hours since last played → back up 5s
-- more than 3 days since last played → back up 15s (instead of the 5s above)
-- otherwise → resume at the exact saved position
+The current Player screen (full-screen, opened from a library row or the
+mini-player bar) provides play/pause, replay after completion, and
+current-track progress. Restart-to-track/chapter actions and chapter support
+are not implemented there; seeking is only available via the mini-player's
+±30s buttons.
 
-The player screen also offers explicit "restart" actions to jump back to the
-start of the current track (for multi-file/playlist books) or the start of
-the current chapter (if chapter metadata exists), without disturbing the
-auto-tracked resume position until the user plays on from there.
+### Not yet implemented / possible future features
 
-### Feature ideas to consider for the above flows
-
-- Progress display format — elapsed/remaining time vs. percent vs. both.
-- Library sorting/filtering — recently played, alphabetical, in-progress vs. finished.
-- Mark a book finished / remove from library (without deleting the underlying file).
+- Library sorting/filtering — alphabetical, in-progress vs. finished (currently only recency order).
 - Search within the library.
-- Skip forward/back buttons with a user-configurable interval (e.g. 15s/30s).
+- Configurable seek interval (currently fixed at 30s).
 - What happens if a file is added to/removed from a folder after it's been added as a book (re-scan behavior).
 - Handling moved/deleted/renamed source files gracefully (flag in library instead of crashing).
-- Light/dark theme.
 - Home screen widget for quick resume of the most recent book.
 - Listening stats (optional) — total time listened, books finished.
+- Icons in the add-book bottom sheet (currently text-only — audio/folder/playlist icons aren't in the lightweight `material-icons-core` set used by this project).
 
 ## Target Platform
 
 - **Language:** Kotlin
 - **UI:** Jetpack Compose
 - **Min SDK:** 34 (Android 14) — only actively supported Android versions need support
-- **Target/Compile SDK:** latest stable (35/36)
+- **Compile/Target SDK:** 35
 - **Build system:** Gradle (Kotlin DSL, `build.gradle.kts`)
 
 ## Architecture
@@ -67,82 +61,90 @@ auto-tracked resume position until the user plays on from there.
 MVVM, single `:app` module:
 
 ```
-Compose UI  -->  ViewModel  -->  Repository  -->  Room (book metadata/position)
-                                            \-->  MediaController -> MediaSessionService (Media3/ExoPlayer)
+Compose UI  -->  ViewModels  -->  Room DAO (book metadata/position)
+                          \-->  MediaController -> MediaSessionService (Media3/ExoPlayer)
 ```
 
-- **UI layer:** Compose screens (Library, Player, Settings) + ViewModels exposing `StateFlow`.
+- **UI layer:** Compose Library and Player screens; ViewModels expose `StateFlow`.
+  There is no Settings screen or navigation graph yet.
 - **Playback layer:** `androidx.media3` (`media3-exoplayer`, `media3-session`, `media3-common`).
   A `MediaSessionService` runs playback in a foreground service (`foregroundServiceType="mediaPlayback"`),
   with audio focus & ducking enabled (`setAudioAttributes(..., handleAudioFocus = true)`), which gives us:
   - background playback
   - lock screen / notification controls
   - Bluetooth & headset button handling
-  - automatic pause/duck and position save on calls or navigation prompts
-  - Android Auto compatibility (future)
-- **Data layer:** Room database for book library + playback state; Jetpack DataStore
-  (Preferences) for app-wide settings (default playback speed, sleep timer default, theme).
-- **DI:** Manual service locator (kept intentionally simple — no Hilt/Dagger unless it
-  becomes a pain point).
+  - audio focus handling and playback-position persistence
+- **Data layer:** Room database for book library, tracks, and playback state.
+  ViewModels currently use the DAO directly; a separate repository layer has not
+  been added. DataStore is a dependency but is not yet used for settings.
+- **DI:** Dependencies are currently created directly (including the Room
+  singleton); no Hilt/Dagger setup.
 
-## Data Model (draft)
+## Implemented Data Model
 
-`Book` entity (Room):
+`Book` entity (Room, schema version 4), as currently implemented:
 | Field | Type | Notes |
 |---|---|---|
-| `id` | Long (PK, autogenerate) | internal book id — the same source can be added more than once as separate book entries |
-| `sourceUri` | String | persisted content URI (SAF) of the file or folder — not unique |
-| `sourceType` | Enum (`FILE`, `FOLDER`, `PLAYLIST`) | how to open and refresh `sourceUri` |
-| `title` | String | from tags or filename |
-| `author` | String? | from tags if available |
-| `durationMs` | Long | total length (sum of tracks for multi-file books) |
-| `currentTrackIndex` | Int | 0-based index into `BookTrack` (always 0 for single-file books) |
-| `trackPositionMs` | Long | resume position within `currentTrackIndex` |
-| `lastPlayedAt` | Long? (epoch) | nullable for never-played books; drives Library ordering |
-| `createdAt` | Long (epoch) | fallback ordering for never-played books |
-| `playbackSpeedOverride` | Float? | per-book speed, falls back to global default |
-| `isFinished` | Boolean | marks completed books for filtering and resume behavior |
-| `isUnavailable` | Boolean | flags missing/moved files or revoked SAF permissions |
+| `id` | Long (PK, autogenerate) | Same source can be imported as multiple independent entries |
+| `sourceUri` | String | Persisted SAF URI for a single file or playlist; folder URI for folder imports |
+| `sourceType` | String | `FILE`, `FOLDER`, or `PLAYLIST` |
+| `title` | String | Display name from the selected file, folder, or playlist |
+| `createdAt` | Long (epoch) | Entry creation time; fallback for never-played ordering |
+| `lastPlayedAt` | Long? (epoch) | Last saved playback time; null before playback |
+| `positionMs` | Long | Saved position within the current track |
+| `trackIndex` | Int | 0-based current track index |
+| `isFinished` | Boolean | True after the complete item/playlist reaches the end |
+| `durationMs` | Long? | Whole-book duration (sum of track durations, or single-file duration); null if unknown |
+| `elapsedBeforeCurrentTrackMs` | Long | Sum of durations of tracks before `trackIndex`; 0 for single-file books |
 
 `BookTrack` entity (Room, 1-to-many with `Book`):
 | Field | Type | Notes |
 |---|---|---|
-| `id` | Long (PK, autogenerate) | internal track id |
-| `bookId` | Long (FK -> `Book.id`) | owning book (cascade delete) |
-| `trackIndex` | Int | 0-based playback order (from natural filename sort or playlist) |
-| `uri` | String | resolved content URI for this track |
-| `title` | String | from tags or filename |
-| `durationMs` | Long | cached track duration so total progress/seeking doesn't re-scan SAF |
+| `bookId` | Long (part of PK/FK -> `Book.id`) | Owning book; tracks cascade-delete with the book |
+| `trackIndex` | Int (part of PK) | 0-based playback order |
+| `uri` | String | SAF content URI for the track |
+| `title` | String | Filename or playlist entry title |
+| `durationMs` | Long? | Probed via `MediaMetadataRetriever` at import time; null if probing failed |
+
+Duration is probed once at import time (off the main thread) and cached;
+it is not re-probed if it was unavailable. Whole-book elapsed/remaining
+progress is computed as `elapsedBeforeCurrentTrackMs + positionMs` against
+`durationMs`, maintained by `PlaybackService` on every position save. Author,
+playback-speed overrides, and unavailable-file status are not currently stored.
 
 ## Playback Position Tracking
 
-- Single `(currentTrackIndex, trackPositionMs)` resume point per book (no multi-bookmark support for now).
-- Save `(currentTrackIndex, trackPositionMs)` (and update `lastPlayedAt`) to Room:
-  - on pause / stop (only if playback actually occurred since the last explicit restart jump, so a paused "restart track/chapter" doesn't overwrite the saved position)
-  - periodically (~10–15s) while playing, in case the process is killed
-  - in the service's `onTaskRemoved` / lifecycle teardown
-- On open, silently seek and resume — no confirmation prompt. If `lastPlayedAt != null` and `!isFinished`,
-  the seek target is backed up from `trackPositionMs` based on elapsed time since `lastPlayedAt`:
+- One `(trackIndex, positionMs)` resume point is stored per book.
+- The service saves playback state to Room when playback pauses, tracks change or finish,
+  approximately every 10 seconds during playback, and during service teardown.
+- Selecting a library entry opens and plays it without a confirmation prompt. If
+  `lastPlayedAt != null` and the book is not finished, the seek target is backed up
+  according to the elapsed time since `lastPlayedAt`:
   - `now - lastPlayedAt > 3 days` → back up 15s
   - `now - lastPlayedAt > 3 hours` → back up 5s
   - otherwise → resume at `trackPositionMs` exactly
-  (clamped to `0` of the current track—or optionally stepping back into the previous track if near a boundary—never negative).
-- Explicit restart actions (separate from the tracked resume position) let the user jump
-  back to the start of the current track (relevant for multi-file/playlist books), or the
-  start of the current chapter if chapter metadata is present.
-- Chapter markers: Media3 can extract ID3 chapter metadata automatically where present.
-- Folder/playlist track order: natural filename sort (numeric-aware, e.g. `Track 2` before `Track 10`; no track-number tag parsing for now).
+  - The position is clamped to zero on the current track; it does not rewind into the previous track.
+- A finished book starts from the beginning when opened again.
+- Explicit restart controls, chapter navigation, bookmarks, and chapter metadata
+  handling are not implemented.
+- Folder imports use natural filename order (numeric-aware, e.g. `Track 2`
+  before `Track 10`). Playlist imports preserve playlist order.
 
 ## File Access & Permissions
 
 - Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE` / `ACTION_OPEN_DOCUMENT`) to
-  let the user pick audiobook files/folders.
-- `takePersistableUriPermission` so picked files remain accessible across app restarts
-  without re-prompting.
-- No broad storage permission needed given `minSdk 34+` and scoped storage.
-- Android 14+ foreground service & notifications: declare `FOREGROUND_SERVICE` and
-  `FOREGROUND_SERVICE_MEDIA_PLAYBACK` in the manifest, and request `POST_NOTIFICATIONS`
-  at runtime so lock-screen/notification media controls appear reliably.
+  let the user pick audio files and folders.
+- Read access is persisted with `takePersistableUriPermission`. Playlist import
+  scans the selected folder and uses its permission for referenced tracks.
+- Folder imports scan direct children only. Playlist discovery scans nested
+  folders, with limits on scan depth and document count.
+- Playlist file-path entries must be relative and resolve inside the selected
+  folder. An exact content URI for a document in that tree can also be matched.
+  Absolute filesystem paths are rejected with an explanation because SAF does
+  not provide a reliable filesystem path for matching them.
+- No broad storage permission is declared. The manifest declares
+  `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MEDIA_PLAYBACK` for background
+  audio playback. A runtime notification-permission flow has not been added.
 
 ## Key Libraries
 
@@ -152,92 +154,120 @@ Compose UI  -->  ViewModel  -->  Repository  -->  Room (book metadata/position)
 | Background service / notification / media session | `androidx.media3:media3-session` |
 | Shared media types | `androidx.media3:media3-common` |
 | Local database | `androidx.room` |
-| Settings storage | `androidx.datastore:datastore-preferences` |
 | Async | Kotlin Coroutines & Flow |
-| UI | Jetpack Compose |
+| UI | Jetpack Compose (Material 3) |
+| Icons | `androidx.compose.material:material-icons-core` (deliberately not the `-extended` pack, to stay lightweight) |
 
-## Open Questions / Sections To Flesh Out Later
+DataStore Preferences is currently declared as a dependency but is not yet used.
 
-- [ ] **UI/UX flows** — screen list, navigation graph, wireframes for Library/Player/Settings.
-      - *Draft answer:* Three top-level screens/destinations: **Library** (start destination),
-        **Player**, **Settings**, navigated with Compose Navigation (single-activity). Library
-        always pins the active (or most recently played) book at the top of the list and sorts
-        the rest by `lastPlayedAt` descending; tapping a row opens Player for that book
-        (saving/pausing any other active book first, then auto-resuming per the rules above).
-        A FAB/menu on Library opens the "add book" flow (file or folder picker). Player → back
-        button returns to Library; a toolbar icon opens Settings. No deep wireframes yet —
-        just this screen graph for now.
-- [ ] **Import/scanning flow** — how books are added (single file vs. folder vs. multi-file
-      "chapters" treated as one book), de-duplication, re-scan behavior.
-      - *Draft answer:* Adding is always an explicit user action via SAF picker (file or
-        folder; `.m3u` playlists require picking their parent folder via
-        `ACTION_OPEN_DOCUMENT_TREE` so SAF grants read access to the referenced tracks) — no
-        background/automatic library scanning. Folder picks are scanned non-recursively for
-        supported audio extensions, sorted with natural filename sort, and cached in
-        `BookTrack` at add time only. No automatic de-duplication — re-adding the same URI
-        intentionally creates a second, independent `Book` row (per the "separate
-        listen-through" requirement already noted). Re-scan of a folder's contents only
-        happens on explicit user request ("Refresh" action on that book), not automatically.
-- [ ] **Audio format support matrix** — confirm which formats/codecs to officially support
-      (MP3, M4A/AAC, OGG, FLAC, WAV) and any container edge cases.
-      - *Draft answer:* Support whatever Media3/ExoPlayer's default extractors+decoders handle
-        out of the box on-device: MP3, M4A/AAC, OGG/Opus/Vorbis, FLAC, WAV. No custom/FFmpeg
-        extension initially. Unsupported/corrupt files are skipped during folder scan with a
-        visible warning rather than blocking the whole import.
-- [ ] **Playback features** — sleep timer, variable speed range, skip-silence, rewind-on-resume
-      (e.g. auto-rewind 5–10s when resuming after a long pause).
-      - *Draft answer:* v1 includes a simple sleep timer (preset durations: 15/30/45/60 min +
-        "end of chapter/track"), variable speed 0.5x–3.0x in 0.1x steps (global default +
-        per-book override, matching the `playbackSpeedOverride` field), and the auto-rewind on
-        resume already specified in the Playback Position Tracking section. Skip-silence is a
-        nice-to-have, deferred post-v1.
-- [ ] **Multi-file books** — books split across many mp3 files (common for ripped CDs):
-      how position tracking spans file boundaries.
-      - *Draft answer:* Tracks are loaded into Media3 via `Player.setMediaItems(...)` using
-        the cached `BookTrack` rows. Resume state is stored as `(currentTrackIndex,
-        trackPositionMs)` rather than a single global offset (avoiding VBR duration drift and
-        matching Media3's per-item `currentPosition`), while total elapsed/remaining time in
-        the UI is computed from the cached `BookTrack.durationMs` values.
-- [ ] **Backup/restore** — exporting library + positions (local file export, or cloud sync later).
-      - *Draft answer:* v1 ships a manual "export/import library" action that serializes the
-        Room `Book`/`BookTrack` tables (+ settings) to a single JSON file via SAF, for local
-        backup or moving to a new device. Because `content://` SAF URIs are device- and
-        permission-specific, cross-device restore pairs with the "re-locate" flow to re-link
-        books to their files on the new device. No automatic/cloud sync in v1 — revisit if
-        there's demand.
-- [ ] **Error handling** — missing/moved files, revoked SAF permissions, corrupt metadata.
-      - *Draft answer:* On open/playback failure (file missing, permission revoked, unreadable
-        metadata), mark `Book.isUnavailable = true` instead of crashing, surface a
-        "file unavailable — re-locate?" state on its Library row, and let the user re-point it
-        to a new URI (preserving `currentTrackIndex` / `trackPositionMs`) or remove the entry.
-- [ ] **Testing strategy** — unit tests for position-tracking logic, instrumentation tests for
-      the playback service.
-      - *Draft answer:* Unit tests (JVM, no device) for the resume-offset calculation, Room
-        DAOs, and ViewModel state; instrumentation tests (`androidx.media3.test.utils` +
-        Compose UI testing) for the `MediaSessionService` lifecycle and basic Player-screen
-        interactions. CI runs unit tests on every push; instrumentation tests run on
-        PR/pre-release only given emulator cost.
-- [ ] **App icon / branding / naming** — final app name, icon, theming (light/dark).
-      - *Draft answer:* Working title "BookMediaPlayer" stands as the app name for now;
-        final name/icon/branding deferred until closer to a Play Store listing. Theming
-        follows Compose Material3 dynamic color with manual light/dark override in Settings
-        (already listed as a feature idea).
-- [ ] **Release process** — signing config, versioning scheme, Play Store listing requirements.
-      - *Draft answer:* Standard Gradle Play App Signing (upload key + Play managed signing),
-        semantic versioning (`versionName` = `major.minor.patch`, `versionCode` auto-incremented
-        per release). Internal testing track first, then closed/open testing before production.
-        Play Store listing assets (screenshots, description, privacy policy re: SAF file access)
-        to be drafted once UI is stable.
-- [ ] **Accessibility** — TalkBack support for player controls, content descriptions.
-      - *Draft answer:* All interactive controls (play/pause, skip, speed, sleep timer,
-        library rows) get explicit `contentDescription`/semantics in Compose; player screen
-        state (position, title) exposed via `liveRegion`/semantics so TalkBack announces
-        changes. Validate with TalkBack manually each release rather than automated a11y tests
-        initially.
-- [ ] **Performance** — cold start time, large library scanning performance.
-      - *Draft answer:* Target sub-second cold start to a visibly interactive Library screen
-        (Room query on a background dispatcher, no blocking I/O on the main thread). For
-        folder imports, query `ContentResolver` directly via
-        `DocumentsContract.buildChildDocumentsUriUsingTree` (avoiding slow
-        `DocumentFile.fromTreeUri()` wrappers) off the main thread with a progress indicator,
-        and cache the track list/durations in `BookTrack` so subsequent opens are instant.
+## Feature Decisions and Implementation Status
+
+- **UI/UX flows**
+  - **Implemented:** Single-activity Compose Library and Player screens, using a Material 3
+    `Scaffold`. The Library's FAB opens a `ModalBottomSheet` with file/folder/playlist import
+    options; selecting a row opens the full-screen Player. A mini-player `bottomBar` (title,
+    play/pause, ±30s seek, progress bar) is shown whenever a book is active, without leaving
+    the Library. Book rows are `ElevatedCard`s with a three-dot menu (reset progress / remove
+    book) and per-book progress + remaining time. The active book is pinned first, with the
+    remaining entries in recency order. The app uses Material You dynamic color.
+  - **Not implemented:** Settings screen, navigation graph, and detailed wireframes.
+- **Import/scanning flow**
+  - **Implemented:** Explicit SAF imports for individual files, folders, and M3U/M3U8
+    playlists. Folder imports scan direct children and sort tracks naturally. Playlist
+    discovery scans the selected tree; relative entries resolve from the playlist's
+    directory and must stay within the selected tree. Absolute paths are rejected with an
+    explanatory message. Re-importing the same source creates a separate entry.
+  - **Not implemented:** Automatic scanning or a refresh action. Imported track lists are
+    snapshots; folder contents are not rescanned after import.
+- **Audio formats**
+  - **Implemented:** Imports recognize files with `.mp3`, `.m4a`, `.m4b`, `.aac`, `.ogg`,
+    `.opus`, `.flac`, and `.wav` extensions. Actual decoding depends on Media3 and device
+    support; formats are not validated during import.
+  - **Not implemented:** Custom decoders and skipping corrupt/unsupported tracks with an
+    import-time warning. Playback failures are surfaced to the user.
+- **Playback features**
+  - **Implemented:** Play/pause, replay after completion, position saving, and 5/15-second
+    rewind after the documented idle periods.
+  - **Not implemented:** Sleep timer, playback speed controls, configurable skip intervals,
+    and skip-silence.
+- **Multi-file books**
+  - **Implemented:** Folder and playlist tracks are passed to Media3 as an ordered
+    playlist. Resume state stores the current track index and position within that track.
+    Per-track durations are cached at import time and used to compute whole-book
+    elapsed/remaining progress shown on each library row.
+  - **Not implemented:** Re-probing duration if it was unavailable at import time.
+- **Backup/restore**
+  - **Not implemented:** Library/settings export, import, and cloud sync. SAF permissions
+    and content URIs may need to be re-established when moving to another device.
+- **Error handling**
+  - **Implemented:** Import, permission, playback, and playback-save failures are surfaced
+    in the UI. Library entries can be removed (with confirmation) via the row's context menu.
+  - **Not implemented:** Persistent unavailable status or a re-link flow for moved files.
+- **Testing**
+  - **Implemented:** JVM tests cover natural ordering, playlist parsing/path validation,
+    and resume rewind thresholds. Instrumentation tests cover Room behavior/migrations and
+    playback-service behavior.
+  - **Not implemented:** A configured CI test workflow or dedicated Compose UI tests.
+- **App icon / branding / naming**
+  - **Current:** "BookMediaPlayer" is a working title. The app uses Material You dynamic
+    color (light/dark follows system, palette follows wallpaper on Android 12+); there is
+    no settings-based theme override or finalized icon/branding.
+- **Release process**
+  - **Not implemented:** Release signing, Play Store listing, and a release/testing-track
+    process. Current Gradle version is `0.1.0` with version code `1`.
+- **Accessibility**
+  - **Current:** Standard Compose controls provide basic accessibility semantics.
+    TalkBack behavior has not had a dedicated review; custom announcements and a formal
+    accessibility test process are not implemented.
+- **Performance**
+  - **Implemented:** SAF import and scanning work runs off the main thread and displays an
+    importing indicator. Playlist scans are bounded by document-count and nesting-depth
+    limits.
+  - **Not measured:** Cold-start targets and performance with very large libraries.
+
+## Running in the Emulator
+
+Android Studio is installed as a snap (`android-studio`, classic confinement) on
+Kubuntu 26.04, with the SDK at `~/Android/Sdk` and an existing AVD named
+`Medium_Phone_API_37.0`.
+
+**One-time PATH setup** — add to `~/.bashrc`:
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"
+export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator"
+```
+
+**Start the emulator** (separate terminal, left running):
+```bash
+emulator -avd Medium_Phone_API_37.0
+```
+
+**Build, install, and launch the app:**
+```bash
+./gradlew installDebug
+adb shell am start -n io.github.prairietree.bookmediaplayer/.MainActivity
+```
+
+**View logs:**
+```bash
+adb logcat
+```
+
+### Known issue: black emulator window after boot
+
+The emulator window can show solid black even after the guest OS has fully
+booted (`adb shell getprop sys.boot_completed` returns `1`). This has been seen
+with the snap-confined install under Wayland/KDE. Fixes, in order of likelihood:
+
+1. Wake the display — the screen may just be asleep despite the guest being booted:
+   ```bash
+   adb shell input keyevent KEYCODE_WAKEUP
+   ```
+2. If still black, restart the emulator with software rendering instead of host GPU passthrough:
+   ```bash
+   emulator -avd Medium_Phone_API_37.0 -gpu swiftshader_indirect
+   ```
+3. If still black, force X11 (XWayland) instead of native Wayland for the emulator window:
+   ```bash
+   QT_QPA_PLATFORM=xcb emulator -avd Medium_Phone_API_37.0 -gpu swiftshader_indirect
+   ```

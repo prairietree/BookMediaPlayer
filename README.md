@@ -11,6 +11,19 @@ for the planned features and architecture.
   `ANDROID_HOME` to your SDK directory and run `./gradlew assembleDebug`.
 - The debug APK is written to `app/build/outputs/apk/debug/`.
 
-The project is an initial scaffold: the library screen is a placeholder, and
-importing books, playback controls, and saved positions are not implemented.
-The Media3 service is present as a starting point but is not connected to the UI.
+The library can import individual audio files or folders through the Android
+document picker and remembers them across app restarts. Folder imports include
+audio files directly inside the selected folder, ordered by natural filename
+sort (for example, track 2 before track 10). Files in subfolders are not
+included, and the track list is captured at import time; refresh is not yet
+available. M3U/M3U8 playlists can be imported by selecting their containing
+folder and choosing a playlist. Referenced tracks must be inside that folder
+and accessible through the folder permission; only relative playlist paths are
+supported. Absolute paths are rejected because Android's document picker does
+not provide a reliable filesystem path for matching them to the selected folder.
+The same file or folder can be added more than once.
+
+Select a book to play it; its track and position are saved periodically and
+when playback pauses or switches books. Additional player
+controls such as sleep timers, custom skip intervals, and variable playback
+speed are not implemented yet.

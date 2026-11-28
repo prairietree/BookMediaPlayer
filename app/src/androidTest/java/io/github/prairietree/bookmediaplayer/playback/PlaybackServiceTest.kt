@@ -1,0 +1,181 @@
+package io.github.prairietree.bookmediaplayer.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import androidx.media3.session.SessionToken
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.prairietree.bookmediaplayer.library.Book
+import io.github.prairietree.bookmediaplayer.library.BookDatabase
+import io.github.prairietree.bookmediaplayer.library.BookTrack
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class PlaybackServiceTest {
+    @Test
+    fun switchingBooksSavesAndRestoresIndependentPositions() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = BookDatabase.getInstance(context)
+        val audio = File.createTempFile("playback-test-", ".wav", context.cacheDir)
+        writeSilentWav(audio)
+        val uri = Uri.fromFile(audio).toString()
+        val first = database.bookDao().insert(Book(sourceUri = uri, title = "First", createdAt = 1))
+        val second = database.bookDao().insert(Book(sourceUri = uri, title = "Second", createdAt = 2))
+        val controllerFuture = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+
+        val controller = controllerFuture.get(15, TimeUnit.SECONDS)
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, first))
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            while (onMain { controller.currentPosition } < 1_500 && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(200)
+            }
+            assertTrue("First book did not play", onMain { controller.currentPosition } >= 1_500)
+
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, second))
+            val saved = database.bookDao().findById(first)!!
+            assertTrue("First book position was not saved", saved.positionMs >= 1_500)
+
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, first))
+            assertTrue("First book did not resume", onMain { controller.currentPosition } >= saved.positionMs - 500)
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            database.openHelper.writableDatabase.execSQL("DELETE FROM books WHERE id IN (?, ?)", arrayOf(first, second))
+            audio.delete()
+        }
+    }
+
+    private fun open(controller: MediaController, id: Long): Int {
+        val args = Bundle().apply { putLong(PlaybackService.ARG_BOOK_ID, id) }
+        return onMain {
+            controller.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_OPEN, Bundle.EMPTY), args)
+        }.get(15, TimeUnit.SECONDS).resultCode
+    }
+
+    @Test
+    fun playlistPlaysInExplicitOrderRatherThanFilenameOrder() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = BookDatabase.getInstance(context)
+        val firstAudio = File.createTempFile("playlist-a-", ".wav", context.cacheDir)
+        val secondAudio = File.createTempFile("playlist-b-", ".wav", context.cacheDir)
+        writeSilentWav(firstAudio, 20)
+        writeSilentWav(secondAudio, 20)
+        val playlist = database.bookDao().insertBookWithTracks(
+            Book(sourceUri = "content://test/list.m3u", title = "Playlist", createdAt = 1, sourceType = "PLAYLIST"),
+            listOf(
+                BookTrack(0, 0, Uri.fromFile(secondAudio).toString(), "Second listed first"),
+                BookTrack(0, 1, Uri.fromFile(firstAudio).toString(), "First listed second"),
+            ),
+        )
+        val future = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+        val controller = future.get(15, TimeUnit.SECONDS)
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, playlist))
+            assertEquals(2, onMain { controller.mediaItemCount })
+            assertEquals(0, onMain { controller.currentMediaItemIndex })
+            assertEquals("Second listed first", onMain { controller.currentMediaItem?.mediaMetadata?.subtitle?.toString() })
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            database.openHelper.writableDatabase.execSQL("DELETE FROM books WHERE id = ?", arrayOf(playlist))
+            firstAudio.delete()
+            secondAudio.delete()
+        }
+    }
+
+    @Test
+    fun folderAdvancesTracksAndResumesOnTheCorrectTrack() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = BookDatabase.getInstance(context)
+        val firstAudio = File.createTempFile("first-track-", ".wav", context.cacheDir)
+        val secondAudio = File.createTempFile("second-track-", ".wav", context.cacheDir)
+        writeSilentWav(firstAudio, 2)
+        writeSilentWav(secondAudio, 20)
+        val folder = database.bookDao().insertBookWithTracks(
+            Book(sourceUri = "content://test/folder", title = "Folder", createdAt = 1, sourceType = "FOLDER"),
+            listOf(
+                BookTrack(0, 0, Uri.fromFile(firstAudio).toString(), "Track 1"),
+                BookTrack(0, 1, Uri.fromFile(secondAudio).toString(), "Track 2"),
+            ),
+        )
+        val other = database.bookDao().insert(
+            Book(sourceUri = Uri.fromFile(secondAudio).toString(), title = "Other", createdAt = 2),
+        )
+        val future = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+        val controller = future.get(15, TimeUnit.SECONDS)
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, folder))
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            while (
+                onMain { controller.currentMediaItemIndex != 1 || controller.currentPosition < 1_000 } &&
+                SystemClock.elapsedRealtime() < deadline
+            ) {
+                SystemClock.sleep(200)
+            }
+            assertEquals("Player did not advance to track 2", 1, onMain { controller.currentMediaItemIndex })
+            assertTrue(onMain { controller.currentPosition } >= 1_000)
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, other))
+            val saved = database.bookDao().findById(folder)!!
+            assertEquals(1, saved.trackIndex)
+            assertTrue(saved.positionMs >= 1_000)
+
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, folder))
+            assertEquals(1, onMain { controller.currentMediaItemIndex })
+            assertTrue(onMain { controller.currentPosition } >= saved.positionMs - 500)
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            database.openHelper.writableDatabase.execSQL("DELETE FROM books WHERE id IN (?, ?)", arrayOf(folder, other))
+            firstAudio.delete()
+            secondAudio.delete()
+        }
+    }
+
+    private fun writeSilentWav(file: File, seconds: Int = 20) {
+        val dataSize = seconds * 8_000 * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray(Charsets.US_ASCII))
+            .putInt(36 + dataSize)
+            .put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+            .putInt(16).putShort(1).putShort(1).putInt(8_000)
+            .putInt(16_000).putShort(2).putShort(16)
+            .put("data".toByteArray(Charsets.US_ASCII)).putInt(dataSize)
+        file.outputStream().use { output ->
+            output.write(header.array())
+            output.write(ByteArray(dataSize))
+        }
+    }
+
+    private fun <T> onMain(block: () -> T): T {
+        val result = AtomicReference<T>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { result.set(block()) }
+        return result.get()
+    }
+}

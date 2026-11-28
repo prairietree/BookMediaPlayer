@@ -1,0 +1,222 @@
+package io.github.prairietree.bookmediaplayer.library
+
+import android.app.Application
+import android.content.Intent
+import android.database.sqlite.SQLiteException
+import android.net.Uri
+import android.util.Log
+import androidx.annotation.StringRes
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.prairietree.bookmediaplayer.R
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class LibraryState(
+    val books: List<Book> = emptyList(),
+    val playlists: List<PlaylistChoice> = emptyList(),
+    val isLoading: Boolean = true,
+    val isImporting: Boolean = false,
+    val isFindingPlaylists: Boolean = false,
+    val showPlaylistPicker: Boolean = false,
+    @StringRes val error: Int? = null,
+    @StringRes val libraryError: Int? = null,
+)
+
+class LibraryViewModel(application: Application) : AndroidViewModel(application) {
+    private val dao = BookDatabase.getInstance(application).bookDao()
+    private val _state = MutableStateFlow(LibraryState())
+    val state = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            dao.observeBooks()
+                .catch { error ->
+                    if (error !is SQLiteException) throw error
+                    Log.e(TAG, "Failed to load library", error)
+                    _state.update { it.copy(isLoading = false, libraryError = R.string.library_load_error) }
+                }
+                .collect { books -> _state.update { it.copy(books = books, isLoading = false) } }
+        }
+    }
+
+    fun reportPickerError() {
+        _state.update { it.copy(error = R.string.import_error) }
+    }
+
+    fun importAudio(uri: Uri, flags: Int) {
+        importDocument(uri, flags, isFolder = false)
+    }
+
+    fun importFolder(uri: Uri, flags: Int) {
+        importDocument(uri, flags, isFolder = true)
+    }
+
+    fun findPlaylists(uri: Uri, flags: Int) {
+        if (_state.value.isImporting || _state.value.isFindingPlaylists) return
+        _state.update { it.copy(playlists = emptyList(), isFindingPlaylists = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val choices = withContext(Dispatchers.IO) {
+                    persistReadPermission(uri, flags)
+                    findPlaylists(getApplication<Application>().contentResolver, uri)
+                }
+                if (choices.isEmpty()) {
+                    _state.update { it.copy(error = R.string.no_playlists_error) }
+                } else {
+                    _state.update { it.copy(playlists = choices, showPlaylistPicker = true) }
+                }
+            } catch (error: SecurityException) {
+                Log.e(TAG, "Failed to persist playlist folder access", error)
+                _state.update { it.copy(error = R.string.import_permission_error) }
+            } catch (error: IOException) {
+                Log.e(TAG, "Failed to scan playlist folder", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: IllegalArgumentException) {
+                Log.e(TAG, "Invalid playlist folder or provider metadata", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } finally {
+                _state.update { it.copy(isFindingPlaylists = false) }
+            }
+        }
+    }
+
+    fun dismissPlaylistPicker() {
+        _state.update { it.copy(playlists = emptyList(), showPlaylistPicker = false) }
+    }
+
+    fun removeBook(id: Long) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { dao.delete(id) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to remove book", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            }
+        }
+    }
+
+    fun resetProgress(id: Long) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { dao.resetProgress(id) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to reset book progress", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            }
+        }
+    }
+
+    fun importPlaylist(choice: PlaylistChoice) {
+        if (_state.value.isImporting) return
+        _state.update { it.copy(isImporting = true, showPlaylistPicker = false, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val contents = importM3uPlaylist(getApplication<Application>().contentResolver, choice)
+                    val book = Book(
+                        sourceUri = choice.documentUri,
+                        title = contents.title,
+                        createdAt = System.currentTimeMillis(),
+                        sourceType = "PLAYLIST",
+                        durationMs = totalDurationMs(contents.tracks.map { it.durationMs }),
+                    )
+                    dao.insertBookWithTracks(book, contents.tracks)
+                }
+            } catch (error: SecurityException) {
+                Log.e(TAG, "Playlist or track access was revoked", error)
+                _state.update { it.copy(error = R.string.import_permission_error) }
+            } catch (error: IOException) {
+                Log.e(TAG, "Failed to read selected playlist", error)
+                _state.update {
+                    it.copy(
+                        error = when (error) {
+                            is AbsolutePlaylistPathException -> R.string.absolute_playlist_path_error
+                            is InvalidPlaylistException -> R.string.invalid_playlist_error
+                            else -> R.string.import_error
+                        },
+                    )
+                }
+            } catch (error: IllegalArgumentException) {
+                Log.e(TAG, "Invalid playlist or provider metadata", error)
+                _state.update { it.copy(error = R.string.invalid_playlist_error) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to save playlist book", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } finally {
+                _state.update { it.copy(isImporting = false, playlists = emptyList()) }
+            }
+        }
+    }
+
+    private fun importDocument(uri: Uri, flags: Int, isFolder: Boolean) {
+        if (_state.value.isImporting || _state.value.isFindingPlaylists) return
+        _state.update { it.copy(isImporting = true, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    persistReadPermission(uri, flags)
+                    val resolver = getApplication<Application>().contentResolver
+                    if (isFolder) {
+                        val contents = scanFolder(resolver, uri)
+                        val book = Book(
+                            sourceUri = uri.toString(),
+                            title = contents.title,
+                            createdAt = System.currentTimeMillis(),
+                            sourceType = "FOLDER",
+                            durationMs = totalDurationMs(contents.tracks.map { it.durationMs }),
+                        )
+                        dao.insertBookWithTracks(book, contents.tracks)
+                    } else {
+                        val title = documentTitle(resolver, uri)
+                        dao.insert(
+                            Book(
+                                sourceUri = uri.toString(),
+                                title = title,
+                                createdAt = System.currentTimeMillis(),
+                                durationMs = probeDurationMs(resolver, uri),
+                            ),
+                        )
+                    }
+                }
+            } catch (error: SecurityException) {
+                Log.e(TAG, "Failed to persist document access", error)
+                _state.update { it.copy(error = R.string.import_permission_error) }
+            } catch (error: EmptyFolderException) {
+                Log.w(TAG, "Folder contains no supported audio files", error)
+                _state.update { it.copy(error = R.string.folder_empty_error) }
+            } catch (error: IOException) {
+                Log.e(TAG, "Failed to read document metadata", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: IllegalArgumentException) {
+                Log.e(TAG, "Invalid document or provider metadata", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to save book", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } finally {
+                _state.update { it.copy(isImporting = false) }
+            }
+        }
+    }
+
+    private fun persistReadPermission(uri: Uri, flags: Int) {
+        if (flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) {
+            throw SecurityException("The selected document has no read grant")
+        }
+        getApplication<Application>().contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+    }
+
+    private companion object {
+        const val TAG = "LibraryViewModel"
+    }
+}

@@ -1,27 +1,83 @@
 package io.github.prairietree.bookmediaplayer
 
+import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.prairietree.bookmediaplayer.library.LibraryState
+import io.github.prairietree.bookmediaplayer.library.LibraryViewModel
+import io.github.prairietree.bookmediaplayer.library.Book
+import io.github.prairietree.bookmediaplayer.library.PlaylistChoice
+import io.github.prairietree.bookmediaplayer.playback.PlaybackState
+import io.github.prairietree.bookmediaplayer.playback.PlaybackViewModel
+import io.github.prairietree.bookmediaplayer.ui.theme.BookMediaPlayerTheme
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            BookMediaPlayerTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    LibraryPlaceholder()
+                    LibraryScreen()
                 }
             }
         }
@@ -29,15 +85,455 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LibraryPlaceholder() {
+private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
+    val state by viewModel.state.collectAsState()
+    val playback: PlaybackViewModel = viewModel()
+    val playbackState by playback.state.collectAsState()
+    var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var bookPendingRemoval by remember { mutableStateOf<Book?>(null) }
+    BackHandler(enabled = showPlayer) { showPlayer = false }
+
+    val audioPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri == null) viewModel.reportPickerError()
+            else viewModel.importAudio(uri, result.data?.flags ?: 0)
+        }
+    }
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri == null) viewModel.reportPickerError()
+            else viewModel.importFolder(uri, result.data?.flags ?: 0)
+        }
+    }
+    val playlistFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri == null) viewModel.reportPickerError()
+            else viewModel.findPlaylists(uri, result.data?.flags ?: 0)
+        }
+    }
+
+    if (state.showPlaylistPicker) {
+        PlaylistPickerDialog(
+            playlists = state.playlists,
+            onSelect = viewModel::importPlaylist,
+            onDismiss = viewModel::dismissPlaylistPicker,
+        )
+    }
+
+    bookPendingRemoval?.let { book ->
+        AlertDialog(
+            onDismissRequest = { bookPendingRemoval = null },
+            title = { Text(stringResource(R.string.remove_book_confirm_title)) },
+            text = { Text(stringResource(R.string.remove_book_confirm_message, displayTitle(book.title))) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.removeBook(book.id)
+                    bookPendingRemoval = null
+                }) { Text(stringResource(R.string.remove_book)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { bookPendingRemoval = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    if (showPlayer) {
+        PlayerScreen(playbackState, onBack = { showPlayer = false }, onToggle = playback::togglePlayback)
+        return
+    }
+
+    Scaffold(
+        floatingActionButton = {
+            AddBookFab(
+                canImport = canImport(state),
+                onAddFile = {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "audio/*"
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    }
+                    audioPicker.launch(intent)
+                },
+                onAddFolder = {
+                    folderPicker.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    )
+                },
+                onAddPlaylist = {
+                    playlistFolderPicker.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    )
+                },
+            )
+        },
+        bottomBar = {
+            if (playbackState.title != null) {
+                MiniPlayerBar(
+                    state = playbackState,
+                    onClick = { showPlayer = true },
+                    onTogglePlay = playback::togglePlayback,
+                    onSeekBy = playback::seekBy,
+                )
+            }
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(stringResource(R.string.library_title), style = MaterialTheme.typography.headlineMedium)
+            if (state.isImporting || state.isFindingPlaylists) Text(stringResource(R.string.importing))
+            playbackState.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            state.libraryError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            if (state.isLoading) {
+                Text(stringResource(R.string.library_loading))
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.books.sortedBy { it.id != playbackState.bookId }, key = { it.id }) { book ->
+                        BookRow(
+                            book = book,
+                            isActive = book.id == playbackState.bookId,
+                            isPlaying = book.id == playbackState.bookId && playbackState.isPlaying,
+                            enabled = playbackState.isConnected && !playbackState.isOpening,
+                            onActivate = { playback.openBook(book.id) },
+                            onOpenDetails = {
+                                playback.openBook(book.id)
+                                showPlayer = true
+                            },
+                            onResetProgress = { viewModel.resetProgress(book.id) },
+                            onRequestRemove = { bookPendingRemoval = book },
+                        )
+                    }
+                    if (state.books.size < 2 && state.error == null && state.libraryError == null) {
+                        item {
+                            Text(
+                                stringResource(R.string.library_add_book_hint),
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun canImport(state: LibraryState): Boolean =
+    !state.isImporting && !state.isFindingPlaylists && !state.isLoading && state.libraryError == null
+
+private val AudioExtensions = setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "flac", "wav")
+
+private fun displayTitle(raw: String): String {
+    val extension = raw.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val withoutExtension = if (extension in AudioExtensions) raw.substringBeforeLast('.') else raw
+    return withoutExtension.replace('_', ' ').trim()
+}
+
+@Composable
+private fun BookRow(
+    book: Book,
+    isActive: Boolean,
+    isPlaying: Boolean,
+    enabled: Boolean,
+    onActivate: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onResetProgress: () -> Unit,
+    onRequestRemove: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val colors = if (isActive) {
+        CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+    } else {
+        CardDefaults.elevatedCardColors()
+    }
+    ElevatedCard(onClick = onActivate, enabled = enabled, colors = colors, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isActive) {
+                PlayPauseGlyph(
+                    isPlaying = isPlaying,
+                    contentDescription = stringResource(
+                        if (isPlaying) R.string.active_book_playing else R.string.active_book_paused,
+                    ),
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
+            Text(
+                text = displayTitle(book.title),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+            )
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.book_menu_description))
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.open_player_details)) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenDetails()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.reset_progress)) },
+                        onClick = {
+                            menuExpanded = false
+                            onResetProgress()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.remove_book)) },
+                        onClick = {
+                            menuExpanded = false
+                            onRequestRemove()
+                        },
+                    )
+                }
+            }
+        }
+        val durationMs = book.durationMs
+        if (durationMs != null && durationMs > 0) {
+            val elapsedMs = (book.elapsedBeforeCurrentTrackMs + book.positionMs).coerceIn(0, durationMs)
+            LinearProgressIndicator(
+                progress = { (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(3.dp),
+            )
+            Text(
+                text = stringResource(R.string.book_time_remaining, formatTime(durationMs - elapsedMs)),
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp),
+            )
+        }
+    }
+}
+
+private val MiniPlayerHeight = 72.dp
+private const val SeekIntervalMs = 30_000L
+
+@Composable
+private fun MiniPlayerBar(
+    state: PlaybackState,
+    onClick: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onSeekBy: (Long) -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().height(MiniPlayerHeight),
+        tonalElevation = 3.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = state.title?.let(::displayTitle).orEmpty(),
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SeekButton(
+                        label = stringResource(R.string.seek_back_30_label),
+                        description = stringResource(R.string.seek_back_30_description),
+                        enabled = state.isConnected,
+                        onClick = { onSeekBy(-SeekIntervalMs) },
+                    )
+                    PlayPauseButton(
+                        isPlaying = state.isPlaying,
+                        isFinished = state.isFinished,
+                        enabled = state.isConnected,
+                        onClick = onTogglePlay,
+                    )
+                    SeekButton(
+                        label = stringResource(R.string.seek_forward_30_label),
+                        description = stringResource(R.string.seek_forward_30_description),
+                        enabled = state.isConnected,
+                        onClick = { onSeekBy(SeekIntervalMs) },
+                    )
+                }
+            }
+            val progress = state.durationMs?.takeIf { it > 0 }
+                ?.let { (state.positionMs.toFloat() / it.toFloat()).coerceIn(0f, 1f) }
+                ?: 0f
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeekButton(label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.semantics { contentDescription = description },
+        )
+    }
+}
+
+@Composable
+private fun PlayPauseGlyph(isPlaying: Boolean, contentDescription: String?, modifier: Modifier = Modifier) {
+    if (isPlaying) {
+        Row(
+            modifier = modifier.size(24.dp).semantics {
+                contentDescription?.let { this.contentDescription = it }
+            },
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(Modifier.width(6.dp).fillMaxHeight().background(LocalContentColor.current))
+            Box(Modifier.width(6.dp).fillMaxHeight().background(LocalContentColor.current))
+        }
+    } else {
+        Icon(imageVector = Icons.Default.PlayArrow, contentDescription = contentDescription, modifier = modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun PlayPauseButton(isPlaying: Boolean, isFinished: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val description = stringResource(if (isPlaying) R.string.pause else if (isFinished) R.string.replay else R.string.play)
+    IconButton(onClick = onClick, enabled = enabled) {
+        PlayPauseGlyph(isPlaying = isPlaying, contentDescription = description)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddBookFab(
+    canImport: Boolean,
+    onAddFile: () -> Unit,
+    onAddFolder: () -> Unit,
+    onAddPlaylist: () -> Unit,
+) {
+    var showSheet by remember { mutableStateOf(false) }
+    FloatingActionButton(onClick = { if (canImport) showSheet = true }) {
+        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_book_fab_description))
+    }
+    if (showSheet) {
+        ModalBottomSheet(onDismissRequest = { showSheet = false }) {
+            Column(modifier = Modifier.padding(bottom = 16.dp)) {
+                AddBookSheetItem(
+                    label = stringResource(R.string.add_audio_file),
+                    description = stringResource(R.string.add_audio_file_description),
+                    onClick = {
+                        showSheet = false
+                        onAddFile()
+                    },
+                )
+                AddBookSheetItem(
+                    label = stringResource(R.string.add_audio_folder),
+                    description = stringResource(R.string.add_audio_folder_description),
+                    onClick = {
+                        showSheet = false
+                        onAddFolder()
+                    },
+                )
+                AddBookSheetItem(
+                    label = stringResource(R.string.add_m3u_playlist),
+                    description = stringResource(R.string.add_m3u_playlist_description),
+                    onClick = {
+                        showSheet = false
+                        onAddPlaylist()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddBookSheetItem(label: String, description: String, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(label) },
+        supportingContent = { Text(description) },
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    )
+}
+
+@Composable
+private fun PlaylistPickerDialog(
+    playlists: List<PlaylistChoice>,
+    onSelect: (PlaylistChoice) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.select_playlist)) },
+        text = {
+            LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                items(playlists, key = { it.documentUri }) { playlist ->
+                    TextButton(onClick = { onSelect(playlist) }) { Text(playlist.title) }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun PlayerScreen(state: PlaybackState, onBack: () -> Unit, onToggle: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = stringResource(R.string.library_title),
-            style = MaterialTheme.typography.headlineMedium,
-        )
-        Text(text = stringResource(R.string.library_placeholder))
+        Button(onClick = onBack) { Text(stringResource(R.string.back_to_library)) }
+        Text(stringResource(R.string.player_title), style = MaterialTheme.typography.headlineMedium)
+        if (state.isOpening) {
+            Text(stringResource(R.string.playback_opening))
+        } else {
+            state.title?.let { Text(it, style = MaterialTheme.typography.titleLarge) }
+            state.trackTitle?.let { track ->
+                Text(stringResource(R.string.track_label, state.trackIndex + 1, state.trackCount, track))
+            }
+            if (state.title != null) {
+                Text(
+                    stringResource(
+                        R.string.playback_progress,
+                        formatTime(state.positionMs),
+                        state.durationMs?.let(::formatTime) ?: stringResource(R.string.unknown_duration),
+                    ),
+                )
+                Button(onClick = onToggle, enabled = state.isConnected) {
+                    Text(stringResource(if (state.isPlaying) R.string.pause else if (state.isFinished) R.string.replay else R.string.play))
+                }
+            }
+        }
+        state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
     }
+}
+
+private fun formatTime(timeMs: Long): String {
+    val totalSeconds = timeMs / 1000
+    return String.format(Locale.ROOT, "%d:%02d:%02d", totalSeconds / 3600, totalSeconds / 60 % 60, totalSeconds % 60)
 }

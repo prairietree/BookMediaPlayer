@@ -1,35 +1,314 @@
 package io.github.prairietree.bookmediaplayer.playback
 
+import android.database.sqlite.SQLiteException
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import io.github.prairietree.bookmediaplayer.library.BookDatabase
+import io.github.prairietree.bookmediaplayer.library.Book
+import io.github.prairietree.bookmediaplayer.library.BookTrack
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class PlaybackService : MediaSessionService() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val writerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val saves = Channel<SaveRequest>(Channel.UNLIMITED)
+    private val openMutex = Mutex()
+    private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
+    private var bookId: Long? = null
+    private var trackDurationsMs: List<Long?> = emptyList()
+    private var hasPlayed = false
+    private var lastPlayedAt: Long? = null
+    private var finished = false
+
+    private data class SaveRequest(
+        val id: Long,
+        val trackIndex: Int,
+        val position: Long,
+        val playedAt: Long,
+        val finished: Boolean,
+        val elapsedBeforeCurrentTrackMs: Long,
+        val result: CompletableDeferred<Boolean>? = null,
+    )
+
+    private lateinit var writer: Job
 
     override fun onCreate() {
         super.onCreate()
+        writer = writerScope.launch {
+            val dao = BookDatabase.getInstance(applicationContext).bookDao()
+            for (request in saves) {
+                try {
+                    dao.savePlayback(
+                        request.id,
+                        request.trackIndex,
+                        request.position,
+                        request.playedAt,
+                        request.finished,
+                        request.elapsedBeforeCurrentTrackMs,
+                    )
+                    request.result?.complete(true)
+                } catch (error: SQLiteException) {
+                    Log.e(TAG, "Failed to save playback position", error)
+                    request.result?.complete(false)
+                    Handler(Looper.getMainLooper()).post {
+                        mediaSession?.broadcastCustomCommand(SessionCommand(COMMAND_SAVE_ERROR, Bundle.EMPTY), Bundle.EMPTY)
+                    }
+                }
+            }
+        }
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
             .build()
-        val player = ExoPlayer.Builder(this)
-            .setAudioAttributes(audioAttributes, true)
-            .build()
-        mediaSession = MediaSession.Builder(this, player).build()
+        player = ExoPlayer.Builder(this).setAudioAttributes(audioAttributes, true).build()
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    hasPlayed = true
+                    finished = false
+                    lastPlayedAt = System.currentTimeMillis()
+                } else if (hasPlayed) {
+                    lastPlayedAt = System.currentTimeMillis()
+                    enqueueSave()
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && hasPlayed) {
+                    finished = true
+                    enqueueSave()
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && hasPlayed) {
+                    if (player.isPlaying) lastPlayedAt = System.currentTimeMillis()
+                    enqueueSave()
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady && hasPlayed && !finished) {
+                    val target = resumePosition(player.currentPosition, lastPlayedAt, System.currentTimeMillis())
+                    if (target != player.currentPosition) player.seekTo(target)
+                }
+            }
+        })
+        mediaSession = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                if (controller.uid == applicationInfo.uid) {
+                    commands.add(SessionCommand(COMMAND_OPEN, Bundle.EMPTY))
+                    commands.add(SessionCommand(COMMAND_RESTORE, Bundle.EMPTY))
+                }
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(commands.build())
+                    .setAvailablePlayerCommands(
+                        MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                            .remove(Player.COMMAND_SET_MEDIA_ITEM)
+                            .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                            .build(),
+                    )
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                if (controller.uid != applicationInfo.uid) {
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                }
+                return when (customCommand.customAction) {
+                    COMMAND_OPEN -> {
+                        val id = args.getLong(ARG_BOOK_ID, -1)
+                        if (id <= 0) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                        val result = SettableFuture.create<SessionResult>()
+                        serviceScope.launch {
+                            val code = openMutex.withLock { openBook(id) }
+                            result.set(SessionResult(code))
+                        }
+                        result
+                    }
+                    COMMAND_RESTORE -> {
+                        val result = SettableFuture.create<SessionResult>()
+                        serviceScope.launch {
+                            val code = openMutex.withLock { restoreLastBook() }
+                            result.set(SessionResult(code))
+                        }
+                        result
+                    }
+                    else -> Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                }
+            }
+        }).build()
+        serviceScope.launch {
+            while (isActive) {
+                delay(10_000)
+                if (player.isPlaying) {
+                    lastPlayedAt = System.currentTimeMillis()
+                    enqueueSave()
+                }
+            }
+        }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
-        mediaSession
+    private suspend fun openBook(id: Long): Int {
+        if (bookId == id) {
+            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+            return SessionResult.RESULT_SUCCESS
+        }
+        player.pause()
+        if (hasPlayed) {
+            val saved = CompletableDeferred<Boolean>()
+            enqueueSave(saved)
+            if (!saved.await()) return SessionResult.RESULT_ERROR_IO
+        }
+        return loadBook(id, autoplay = true)
+    }
+
+    private suspend fun restoreLastBook(): Int {
+        if (bookId != null) return SessionResult.RESULT_SUCCESS
+        val id = try {
+            withContext(Dispatchers.IO) {
+                BookDatabase.getInstance(applicationContext).bookDao().findMostRecentlyPlayed()?.id
+            }
+        } catch (error: SQLiteException) {
+            Log.e(TAG, "Failed to load most recently played book", error)
+            return SessionResult.RESULT_ERROR_IO
+        } ?: return SessionResult.RESULT_SUCCESS
+        return loadBook(id, autoplay = false)
+    }
+
+    private suspend fun loadBook(id: Long, autoplay: Boolean): Int {
+        val bookAndTracks: Pair<Book, List<BookTrack>> = try {
+            withContext(Dispatchers.IO) {
+                val dao = BookDatabase.getInstance(applicationContext).bookDao()
+                val book = dao.findById(id)
+                if (book == null) null else book to if (book.sourceType != "FILE") dao.findTracks(id) else emptyList()
+            }
+        } catch (error: SQLiteException) {
+            Log.e(TAG, "Failed to load book", error)
+            return SessionResult.RESULT_ERROR_IO
+        } ?: return SessionResult.RESULT_ERROR_BAD_VALUE
+        val (book, tracks) = bookAndTracks
+        if (book.sourceType !in setOf("FILE", "FOLDER", "PLAYLIST")) {
+            Log.e(TAG, "Unrecognized book source type: ${book.sourceType}")
+            return SessionResult.RESULT_ERROR_BAD_VALUE
+        }
+        val items = if (book.sourceType != "FILE") {
+            tracks.map { track ->
+                MediaItem.Builder()
+                    .setMediaId(book.id.toString())
+                    .setUri(track.uri)
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(book.title).setSubtitle(track.title).build())
+                    .build()
+            }
+        } else {
+            listOf(
+                MediaItem.Builder()
+                    .setMediaId(book.id.toString())
+                    .setUri(book.sourceUri)
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(book.title).build())
+                    .build(),
+            )
+        }
+        val startIndex = if (book.isFinished) 0 else book.trackIndex
+        if (startIndex !in items.indices) {
+            Log.e(TAG, "Book has no playable saved track: $id")
+            return SessionResult.RESULT_ERROR_BAD_VALUE
+        }
+
+        bookId = book.id
+        trackDurationsMs = tracks.map { it.durationMs }
+        hasPlayed = false
+        lastPlayedAt = book.lastPlayedAt
+        finished = book.isFinished
+        val position = if (book.isFinished) 0 else resumePosition(book.positionMs, book.lastPlayedAt, System.currentTimeMillis())
+        player.setMediaItems(items, startIndex, position)
+        player.prepare()
+        if (autoplay) player.play()
+        return SessionResult.RESULT_SUCCESS
+    }
+
+    private fun enqueueSave(result: CompletableDeferred<Boolean>? = null) {
+        val id = bookId
+        val playedAt = lastPlayedAt
+        if (id == null || playedAt == null || !hasPlayed) {
+            result?.complete(true)
+            return
+        }
+        val currentIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+        val elapsedBeforeCurrentTrackMs = trackDurationsMs.take(currentIndex).sumOf { it ?: 0L }
+        val request = SaveRequest(
+            id,
+            currentIndex,
+            player.currentPosition.coerceAtLeast(0),
+            playedAt,
+            finished,
+            elapsedBeforeCurrentTrackMs,
+            result,
+        )
+        if (saves.trySend(request).isFailure) {
+            Log.e(TAG, "Playback position queue is closed")
+            result?.complete(false)
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onDestroy() {
-        mediaSession?.run {
-            player.release()
-            release()
-        }
+        if (hasPlayed) enqueueSave()
+        serviceScope.cancel()
+        saves.close()
+        val saved = runBlocking { withTimeoutOrNull(2_000) { writer.join(); true } ?: false }
+        if (!saved) Log.e(TAG, "Timed out waiting to save playback position")
+        writerScope.cancel()
+        mediaSession?.release()
         mediaSession = null
+        player.release()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "PlaybackService"
+        const val COMMAND_OPEN = "io.github.prairietree.bookmediaplayer.OPEN_BOOK"
+        const val COMMAND_RESTORE = "io.github.prairietree.bookmediaplayer.RESTORE_LAST_BOOK"
+        const val COMMAND_SAVE_ERROR = "io.github.prairietree.bookmediaplayer.SAVE_ERROR"
+        const val ARG_BOOK_ID = "book_id"
     }
 }
