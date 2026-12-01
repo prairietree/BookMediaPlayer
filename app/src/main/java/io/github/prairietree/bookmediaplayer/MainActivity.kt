@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -65,7 +67,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.prairietree.bookmediaplayer.library.LibraryState
 import io.github.prairietree.bookmediaplayer.library.LibraryViewModel
 import io.github.prairietree.bookmediaplayer.library.Book
+import io.github.prairietree.bookmediaplayer.library.BookSort
 import io.github.prairietree.bookmediaplayer.library.PlaylistChoice
+import io.github.prairietree.bookmediaplayer.library.displayTitle
+import io.github.prairietree.bookmediaplayer.library.sortBooks
 import io.github.prairietree.bookmediaplayer.playback.PlaybackState
 import io.github.prairietree.bookmediaplayer.playback.PlaybackViewModel
 import io.github.prairietree.bookmediaplayer.ui.theme.BookMediaPlayerTheme
@@ -90,6 +95,8 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     val playback: PlaybackViewModel = viewModel()
     val playbackState by playback.state.collectAsState()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var bookSort by rememberSaveable { mutableStateOf(BookSort.LAST_PLAYED) }
+    val listState = rememberLazyListState()
     var bookPendingRemoval by remember { mutableStateOf<Book?>(null) }
     BackHandler(enabled = showPlayer) { showPlayer = false }
 
@@ -195,7 +202,22 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(stringResource(R.string.library_title), style = MaterialTheme.typography.headlineMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.library_title),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+                BookSortMenu(bookSort, onSelect = {
+                    if (bookSort != it) {
+                        bookSort = it
+                        listState.requestScrollToItem(0)
+                    }
+                })
+            }
             if (state.isImporting || state.isFindingPlaylists) Text(stringResource(R.string.importing))
             playbackState.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
@@ -203,8 +225,12 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
             if (state.isLoading) {
                 Text(stringResource(R.string.library_loading))
             } else {
-                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.books.sortedBy { it.id != playbackState.bookId }, key = { it.id }) { book ->
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(sortBooks(state.books, bookSort), key = { it.id }) { book ->
                         BookRow(
                             book = book,
                             isActive = book.id == playbackState.bookId,
@@ -236,13 +262,34 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
 private fun canImport(state: LibraryState): Boolean =
     !state.isImporting && !state.isFindingPlaylists && !state.isLoading && state.libraryError == null
 
-private val AudioExtensions = setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "flac", "wav")
-
-private fun displayTitle(raw: String): String {
-    val extension = raw.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    val withoutExtension = if (extension in AudioExtensions) raw.substringBeforeLast('.') else raw
-    return withoutExtension.replace('_', ' ').trim()
+@Composable
+private fun BookSortMenu(sort: BookSort, onSelect: (BookSort) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }) {
+            Text(stringResource(R.string.sort_by, stringResource(sort.labelRes)))
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            BookSort.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(option.labelRes)) },
+                    onClick = {
+                        onSelect(option)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
 }
+
+private val BookSort.labelRes: Int
+    get() = when (this) {
+        BookSort.LAST_PLAYED -> R.string.sort_last_played
+        BookSort.LAST_ADDED -> R.string.sort_last_added
+        BookSort.TITLE -> R.string.sort_title
+    }
 
 @Composable
 private fun BookRow(

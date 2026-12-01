@@ -30,6 +30,33 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlaybackServiceTest {
     @Test
+    fun startingPlaybackSavesLastPlayedWithoutWaitingForPeriodicSave() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dao = BookDatabase.getInstance(context).bookDao()
+        val audio = File.createTempFile("playback-start-", ".wav", context.cacheDir)
+        writeSilentWav(audio)
+        val book = dao.insert(Book(sourceUri = Uri.fromFile(audio).toString(), title = "Start", createdAt = 1))
+        val future = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+        val controller = future.get(15, TimeUnit.SECONDS)
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, book))
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (dao.findById(book)?.lastPlayedAt == null && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(50)
+            }
+            assertTrue("Starting playback did not save last played", dao.findById(book)?.lastPlayedAt != null)
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            dao.delete(book)
+            audio.delete()
+        }
+    }
+
+    @Test
     fun switchingBooksSavesAndRestoresIndependentPositions() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val database = BookDatabase.getInstance(context)

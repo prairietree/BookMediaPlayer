@@ -1,6 +1,10 @@
 <resources>
     <string name="app_name">BookMediaPlayer</string>
     <string name="library_title">My Books</string>
+    <string name="sort_by">Sort by: %1$s</string>
+    <string name="sort_last_played">Last played</string>
+    <string name="sort_last_added">Last added</string>
+    <string name="sort_title">Title</string>
     <string name="add_audio_file">Add audio file</string>
     <string name="add_audio_file_description">Import a single audio file as a book.</string>
     <string name="add_audio_folder">Add audio folder</string>

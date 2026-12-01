@@ -97,6 +97,7 @@ class PlaybackService : MediaSessionService() {
                     hasPlayed = true
                     finished = false
                     lastPlayedAt = System.currentTimeMillis()
+                    enqueueSave()
                 } else if (hasPlayed) {
                     lastPlayedAt = System.currentTimeMillis()
                     enqueueSave()

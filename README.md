@@ -24,6 +24,8 @@ not provide a reliable filesystem path for matching them to the selected folder.
 The same file or folder can be added more than once.
 
 Select a book to play it; its track and position are saved periodically and
-when playback pauses or switches books. Additional player
+when playback pauses or switches books. Use the sort menu above the library to
+order books by last played, last added, or title. Unplayed books follow played
+books when sorting by last played. Additional player
 controls such as sleep timers, custom skip intervals, and variable playback
 speed are not implemented yet.
