@@ -28,8 +28,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -45,6 +48,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,11 +62,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.prairietree.bookmediaplayer.library.LibraryState
 import io.github.prairietree.bookmediaplayer.library.LibraryViewModel
@@ -70,6 +78,7 @@ import io.github.prairietree.bookmediaplayer.library.Book
 import io.github.prairietree.bookmediaplayer.library.BookSort
 import io.github.prairietree.bookmediaplayer.library.PlaylistChoice
 import io.github.prairietree.bookmediaplayer.library.displayTitle
+import io.github.prairietree.bookmediaplayer.library.elapsedBookTimeMs
 import io.github.prairietree.bookmediaplayer.library.sortBooks
 import io.github.prairietree.bookmediaplayer.playback.PlaybackState
 import io.github.prairietree.bookmediaplayer.playback.PlaybackViewModel
@@ -95,10 +104,13 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     val playback: PlaybackViewModel = viewModel()
     val playbackState by playback.state.collectAsState()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var detailsBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var bookSort by rememberSaveable { mutableStateOf(BookSort.LAST_PLAYED) }
     val listState = rememberLazyListState()
     var bookPendingRemoval by remember { mutableStateOf<Book?>(null) }
-    BackHandler(enabled = showPlayer) { showPlayer = false }
+    BackHandler(enabled = showPlayer || detailsBookId != null) {
+        if (detailsBookId != null) detailsBookId = null else showPlayer = false
+    }
 
     val audioPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -140,10 +152,12 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         AlertDialog(
             onDismissRequest = { bookPendingRemoval = null },
             title = { Text(stringResource(R.string.remove_book_confirm_title)) },
-            text = { Text(stringResource(R.string.remove_book_confirm_message, displayTitle(book.title))) },
+            text = { Text(stringResource(R.string.remove_book_confirm_message, book.displayTitle())) },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.removeBook(book.id)
+                    viewModel.removeBook(book.id) {
+                        if (detailsBookId == book.id) detailsBookId = null
+                    }
                     bookPendingRemoval = null
                 }) { Text(stringResource(R.string.remove_book)) }
             },
@@ -155,6 +169,24 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
 
     if (showPlayer) {
         PlayerScreen(playbackState, onBack = { showPlayer = false }, onToggle = playback::togglePlayback)
+        return
+    }
+
+    detailsBookId?.let { id ->
+        BookDetailsScreen(
+            book = state.books.find { it.id == id },
+            isLoading = state.isLoading,
+            error = state.libraryError,
+            actionError = state.error,
+            isSavingTitle = state.isSavingTitle,
+            onBack = { detailsBookId = null },
+            onEditTitle = viewModel::clearError,
+            onSaveTitle = { title, onSaved -> viewModel.renameBook(id, title, onSaved) },
+            onResetProgress = { viewModel.resetProgress(id) },
+            onRequestRemove = {
+                state.books.find { it.id == id }?.let { bookPendingRemoval = it }
+            },
+        )
         return
     }
 
@@ -231,18 +263,31 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(sortBooks(state.books, bookSort), key = { it.id }) { book ->
+                        val displayBook = if (
+                            book.sourceType == "FILE" && book.id == playbackState.bookId &&
+                            !playbackState.isOpening && (!book.isFinished || playbackState.isPlaying)
+                        ) {
+                            book.copy(
+                                positionMs = playbackState.positionMs,
+                                elapsedBeforeCurrentTrackMs = 0,
+                                durationMs = book.durationMs?.takeIf { it > 0 } ?: playbackState.durationMs,
+                            )
+                        } else {
+                            book
+                        }
                         BookRow(
-                            book = book,
+                            book = displayBook,
                             isActive = book.id == playbackState.bookId,
                             isPlaying = book.id == playbackState.bookId && playbackState.isPlaying,
                             enabled = playbackState.isConnected && !playbackState.isOpening,
-                            onActivate = { playback.openBook(book.id) },
-                            onOpenDetails = {
-                                playback.openBook(book.id)
-                                showPlayer = true
+                            onActivate = {
+                                if (book.id == playbackState.bookId && playbackState.isPlaying) {
+                                    playback.togglePlayback()
+                                } else {
+                                    playback.openBook(book.id)
+                                }
                             },
-                            onResetProgress = { viewModel.resetProgress(book.id) },
-                            onRequestRemove = { bookPendingRemoval = book },
+                            onOpenDetails = { detailsBookId = book.id },
                         )
                     }
                     if (state.books.size < 2 && state.error == null && state.libraryError == null) {
@@ -299,10 +344,7 @@ private fun BookRow(
     enabled: Boolean,
     onActivate: () -> Unit,
     onOpenDetails: () -> Unit,
-    onResetProgress: () -> Unit,
-    onRequestRemove: () -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     val colors = if (isActive) {
         CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -326,58 +368,42 @@ private fun BookRow(
                 )
             }
             Text(
-                text = displayTitle(book.title),
+                text = book.displayTitle(),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
             )
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.book_menu_description))
-                }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.open_player_details)) },
-                        onClick = {
-                            menuExpanded = false
-                            onOpenDetails()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.reset_progress)) },
-                        onClick = {
-                            menuExpanded = false
-                            onResetProgress()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.remove_book)) },
-                        onClick = {
-                            menuExpanded = false
-                            onRequestRemove()
-                        },
-                    )
-                }
+            IconButton(onClick = onOpenDetails) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = stringResource(R.string.book_details_description))
             }
         }
         val durationMs = book.durationMs
-        if (durationMs != null && durationMs > 0) {
-            val elapsedMs = (book.elapsedBeforeCurrentTrackMs + book.positionMs).coerceIn(0, durationMs)
-            LinearProgressIndicator(
-                progress = { (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(3.dp),
-            )
+        val elapsedMs = book.elapsedBookTimeMs()
+        if (durationMs != null && elapsedMs != null) {
             Text(
-                text = stringResource(R.string.book_time_remaining, formatTime(durationMs - elapsedMs)),
+                text = formatTimeRemaining(durationMs - elapsedMs),
                 style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
+            )
+            LinearProgressIndicator(
+                progress = { elapsedMs.toFloat() / durationMs.toFloat() },
+                modifier = Modifier.fillMaxWidth().height(4.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            )
+        } else {
+            val description = stringResource(R.string.book_progress_unavailable)
+            Box(
+                modifier = Modifier.fillMaxWidth().height(4.dp)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                    .semantics { contentDescription = description },
             )
         }
     }
 }
 
 private val MiniPlayerHeight = 72.dp
-private const val SeekIntervalMs = 30_000L
+private const val SeekIntervalMs = 15_000L
 
 @Composable
 private fun MiniPlayerBar(
@@ -398,7 +424,7 @@ private fun MiniPlayerBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = state.title?.let(::displayTitle).orEmpty(),
+                    text = state.title.orEmpty(),
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -406,8 +432,8 @@ private fun MiniPlayerBar(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SeekButton(
-                        label = stringResource(R.string.seek_back_30_label),
-                        description = stringResource(R.string.seek_back_30_description),
+                        forward = false,
+                        description = stringResource(R.string.seek_back_15_description),
                         enabled = state.isConnected,
                         onClick = { onSeekBy(-SeekIntervalMs) },
                     )
@@ -418,8 +444,8 @@ private fun MiniPlayerBar(
                         onClick = onTogglePlay,
                     )
                     SeekButton(
-                        label = stringResource(R.string.seek_forward_30_label),
-                        description = stringResource(R.string.seek_forward_30_description),
+                        forward = true,
+                        description = stringResource(R.string.seek_forward_15_description),
                         enabled = state.isConnected,
                         onClick = { onSeekBy(SeekIntervalMs) },
                     )
@@ -437,13 +463,25 @@ private fun MiniPlayerBar(
 }
 
 @Composable
-private fun SeekButton(label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+private fun SeekButton(forward: Boolean, description: String, enabled: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.semantics { contentDescription = description },
-        )
+        Box(
+            modifier = Modifier.size(24.dp).semantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Replay,
+                contentDescription = null,
+                modifier = Modifier.graphicsLayer { scaleX = if (forward) -1f else 1f },
+            )
+            Text(
+                text = "15",
+                fontSize = 8.sp,
+                lineHeight = 8.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clearAndSetSemantics { },
+            )
+        }
     }
 }
 
@@ -549,6 +587,115 @@ private fun PlaylistPickerDialog(
 }
 
 @Composable
+private fun BookDetailsScreen(
+    book: Book?,
+    isLoading: Boolean,
+    error: Int?,
+    actionError: Int?,
+    isSavingTitle: Boolean,
+    onBack: () -> Unit,
+    onEditTitle: () -> Unit,
+    onSaveTitle: (String, () -> Unit) -> Unit,
+    onResetProgress: () -> Unit,
+    onRequestRemove: () -> Unit,
+) {
+    var editingTitle by rememberSaveable(book?.id) { mutableStateOf(false) }
+    if (editingTitle && book != null) {
+        RenameBookDialog(
+            book = book,
+            error = actionError,
+            isSaving = isSavingTitle,
+            onSave = { title -> onSaveTitle(title) { editingTitle = false } },
+            onDismiss = { editingTitle = false },
+        )
+    }
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back_to_library),
+                )
+            }
+            Text(stringResource(R.string.details), style = MaterialTheme.typography.headlineMedium)
+        }
+        actionError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        when {
+            error != null -> Text(stringResource(error), color = MaterialTheme.colorScheme.error)
+            isLoading -> Text(stringResource(R.string.library_loading))
+            book == null -> Text(stringResource(R.string.book_not_found))
+            else -> {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        book.displayTitle(),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    IconButton(onClick = {
+                        onEditTitle()
+                        editingTitle = true
+                    }) {
+                        Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.edit_title))
+                    }
+                }
+                Text(
+                    stringResource(
+                        R.string.saved_progress,
+                        formatTime(book.elapsedBeforeCurrentTrackMs + book.positionMs),
+                        book.durationMs?.let(::formatTime) ?: stringResource(R.string.unknown_duration),
+                    ),
+                )
+                TextButton(onClick = onResetProgress) { Text(stringResource(R.string.reset_progress)) }
+                TextButton(onClick = onRequestRemove) { Text(stringResource(R.string.remove_book)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameBookDialog(
+    book: Book,
+    error: Int?,
+    isSaving: Boolean,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var title by rememberSaveable(book.id) { mutableStateOf(book.displayTitle()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.edit_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(stringResource(R.string.book_title)) },
+                    singleLine = true,
+                    isError = title.isBlank(),
+                    supportingText = if (title.isBlank()) {
+                        { Text(stringResource(R.string.book_title_required)) }
+                    } else {
+                        null
+                    },
+                )
+                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(title) }, enabled = title.isNotBlank() && !isSaving) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+@Composable
 private fun PlayerScreen(state: PlaybackState, onBack: () -> Unit, onToggle: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -577,6 +724,18 @@ private fun PlayerScreen(state: PlaybackState, onBack: () -> Unit, onToggle: () 
             }
         }
         state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+internal fun formatTimeRemaining(timeMs: Long): String {
+    val totalMinutes = timeMs / 60_000
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    return if (hours > 0) {
+        stringResource(R.string.book_time_remaining_hours, hours, minutes)
+    } else {
+        stringResource(R.string.book_time_remaining_minutes, minutes)
     }
 }
 

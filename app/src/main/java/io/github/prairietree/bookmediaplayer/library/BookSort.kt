@@ -18,7 +18,7 @@ internal fun sortBooks(books: List<Book>, sort: BookSort): List<Book> = when (so
         compareByDescending<Book> { it.createdAt }.thenByDescending { it.id },
     )
     BookSort.TITLE -> books.sortedWith(
-        compareBy(String.CASE_INSENSITIVE_ORDER) { book: Book -> displayTitle(book.title) }
+        compareBy(String.CASE_INSENSITIVE_ORDER) { book: Book -> book.displayTitle() }
             .thenByDescending { it.createdAt }
             .thenByDescending { it.id },
     )
@@ -31,3 +31,5 @@ internal fun displayTitle(raw: String): String {
     val withoutExtension = if (extension in AudioExtensions) raw.substringBeforeLast('.') else raw
     return withoutExtension.replace('_', ' ').trim()
 }
+
+internal fun Book.displayTitle(): String = customTitle ?: displayTitle(title)

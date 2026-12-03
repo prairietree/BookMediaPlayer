@@ -25,4 +25,11 @@ class BookSortTest {
     fun titleUsesDisplayedTitleCaseInsensitively() {
         assertEquals(listOf(4L, 2L, 3L, 1L), sortBooks(books, BookSort.TITLE).map { it.id })
     }
+
+    @Test
+    fun customTitlesAreDisplayedVerbatimAndDetermineTitleOrder() {
+        val renamed = books[0].copy(customTitle = "AAA_book.mp3")
+        assertEquals("AAA_book.mp3", renamed.displayTitle())
+        assertEquals(1L, sortBooks(books.drop(1) + renamed, BookSort.TITLE).first().id)
+    }
 }

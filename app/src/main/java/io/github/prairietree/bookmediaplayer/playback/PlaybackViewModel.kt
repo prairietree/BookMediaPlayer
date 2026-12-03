@@ -71,6 +71,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 ): ListenableFuture<SessionResult> {
                     if (command.customAction == PlaybackService.COMMAND_SAVE_ERROR) {
                         _state.update { it.copy(error = R.string.playback_save_error) }
+                    } else if (command.customAction == PlaybackService.COMMAND_METADATA_ERROR) {
+                        _state.update { it.copy(error = R.string.playback_metadata_error) }
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }

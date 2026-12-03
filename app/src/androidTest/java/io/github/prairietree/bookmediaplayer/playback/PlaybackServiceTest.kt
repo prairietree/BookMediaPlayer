@@ -30,6 +30,59 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlaybackServiceTest {
     @Test
+    fun renamingPlayingMultiTrackBookUpdatesAllTrackMetadataWithoutRestarting() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = BookDatabase.getInstance(context)
+        val audio = File.createTempFile("rename-playback-", ".wav", context.cacheDir)
+        writeSilentWav(audio)
+        val uri = Uri.fromFile(audio).toString()
+        val book = database.bookDao().insertBookWithTracks(
+            Book(sourceUri = "content://test/folder", title = "Original", createdAt = 1, sourceType = "FOLDER"),
+            listOf(BookTrack(0, 0, uri, "First"), BookTrack(0, 1, uri, "Second")),
+        )
+        val future = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+        val controller = future.get(15, TimeUnit.SECONDS)
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, book))
+            val playDeadline = SystemClock.elapsedRealtime() + 10_000
+            while (onMain { !controller.isPlaying || controller.currentPosition < 500 } && SystemClock.elapsedRealtime() < playDeadline) {
+                SystemClock.sleep(50)
+            }
+            assertTrue(onMain { controller.isPlaying && controller.currentPosition >= 500 })
+            val position = onMain { controller.currentPosition }
+            database.bookDao().renameBook(book, "Renamed_title.mp3")
+            val titleDeadline = SystemClock.elapsedRealtime() + 5_000
+            while (onMain {
+                    controller.currentMediaItem?.mediaMetadata?.title?.toString() != "Renamed_title.mp3" ||
+                        controller.getMediaItemAt(1).mediaMetadata.title?.toString() != "Renamed_title.mp3"
+                } &&
+                SystemClock.elapsedRealtime() < titleDeadline
+            ) {
+                SystemClock.sleep(50)
+            }
+            assertEquals("Renamed_title.mp3", onMain { controller.currentMediaItem?.mediaMetadata?.title?.toString() })
+            assertTrue(onMain { controller.isPlaying && controller.currentPosition >= position })
+            assertEquals("Renamed_title.mp3", onMain { controller.getMediaItemAt(1).mediaMetadata.title?.toString() })
+            onMain { controller.seekToNextMediaItem() }
+            val transitionDeadline = SystemClock.elapsedRealtime() + 5_000
+            while (onMain { controller.currentMediaItemIndex != 1 } && SystemClock.elapsedRealtime() < transitionDeadline) {
+                SystemClock.sleep(50)
+            }
+            assertEquals(1, onMain { controller.currentMediaItemIndex })
+            assertEquals("Renamed_title.mp3", onMain { controller.currentMediaItem?.mediaMetadata?.title?.toString() })
+            assertEquals("Second", onMain { controller.currentMediaItem?.mediaMetadata?.subtitle?.toString() })
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            database.bookDao().delete(book)
+            audio.delete()
+        }
+    }
+
+    @Test
     fun startingPlaybackSavesLastPlayedWithoutWaitingForPeriodicSave() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dao = BookDatabase.getInstance(context).bookDao()

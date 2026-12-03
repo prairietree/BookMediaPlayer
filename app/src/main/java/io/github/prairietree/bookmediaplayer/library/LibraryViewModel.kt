@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.prairietree.bookmediaplayer.R
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
@@ -24,6 +25,7 @@ data class LibraryState(
     val isLoading: Boolean = true,
     val isImporting: Boolean = false,
     val isFindingPlaylists: Boolean = false,
+    val isSavingTitle: Boolean = false,
     val showPlaylistPicker: Boolean = false,
     @StringRes val error: Int? = null,
     @StringRes val libraryError: Int? = null,
@@ -32,6 +34,8 @@ data class LibraryState(
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = BookDatabase.getInstance(application).bookDao()
     private val _state = MutableStateFlow(LibraryState())
+    private val durationBackfill = Channel<Long>(Channel.UNLIMITED)
+    private val attemptedDurationBookIds = mutableSetOf<Long>()
     val state = _state.asStateFlow()
 
     init {
@@ -42,7 +46,23 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     Log.e(TAG, "Failed to load library", error)
                     _state.update { it.copy(isLoading = false, libraryError = R.string.library_load_error) }
                 }
-                .collect { books -> _state.update { it.copy(books = books, isLoading = false) } }
+                .collect { books ->
+                    _state.update { it.copy(books = books, isLoading = false) }
+                    books.filter { (it.durationMs == null || it.durationMs <= 0) && attemptedDurationBookIds.add(it.id) }
+                        .forEach { durationBackfill.send(it.id) }
+                }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            for (id in durationBackfill) {
+                try {
+                    backfillBookDuration(dao, id) { uri ->
+                        probeDurationMs(application.contentResolver, Uri.parse(uri))
+                    }
+                } catch (error: SQLiteException) {
+                    Log.e(TAG, "Failed to save book duration", error)
+                    _state.update { it.copy(error = R.string.library_save_error) }
+                }
+            }
         }
     }
 
@@ -91,10 +111,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _state.update { it.copy(playlists = emptyList(), showPlaylistPicker = false) }
     }
 
-    fun removeBook(id: Long) {
+    fun removeBook(id: Long, onRemoved: () -> Unit) {
+        _state.update { it.copy(error = null) }
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { dao.delete(id) }
+                onRemoved()
             } catch (error: SQLiteException) {
                 Log.e(TAG, "Failed to remove book", error)
                 _state.update { it.copy(error = R.string.library_save_error) }
@@ -103,6 +125,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun resetProgress(id: Long) {
+        _state.update { it.copy(error = null) }
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { dao.resetProgress(id) }
@@ -111,6 +134,36 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 _state.update { it.copy(error = R.string.library_save_error) }
             }
         }
+    }
+
+    fun renameBook(id: Long, title: String, onSaved: () -> Unit) {
+        if (_state.value.isSavingTitle) return
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isEmpty()) {
+            _state.update { it.copy(error = R.string.book_title_required) }
+            return
+        }
+        _state.update { it.copy(error = null, isSavingTitle = true) }
+        viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { dao.renameBook(id, trimmedTitle) }
+                if (updated == 0) {
+                    Log.w(TAG, "Cannot rename missing book $id")
+                    _state.update { it.copy(error = R.string.book_not_found) }
+                } else {
+                    onSaved()
+                }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to rename book", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } finally {
+                _state.update { it.copy(isSavingTitle = false) }
+            }
+        }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(error = null) }
     }
 
     fun importPlaylist(choice: PlaylistChoice) {

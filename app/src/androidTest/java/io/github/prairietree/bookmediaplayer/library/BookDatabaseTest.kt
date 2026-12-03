@@ -44,6 +44,101 @@ class BookDatabaseTest {
     }
 
     @Test
+    fun backfillRestoresProgressForExistingSingleFileBook() = runBlocking {
+        val dao = database.bookDao()
+        val id = dao.insert(Book(sourceUri = "content://audio/1", title = "Old", createdAt = 1, positionMs = 30_000))
+
+        backfillBookDuration(dao, id) { 90_000L }
+
+        val book = dao.findById(id)!!
+        assertEquals(90_000L, book.durationMs)
+        assertEquals(30_000L, book.elapsedBookTimeMs())
+    }
+
+    @Test
+    fun backfilledTrackDurationsCalculateProgressAtTheSavedTrackAndAfterPlaybackMoves() = runBlocking {
+        val dao = database.bookDao()
+        val id = dao.insertBookWithTracks(
+            Book(sourceUri = "content://folder", title = "Old folder", createdAt = 1, sourceType = "FOLDER", trackIndex = 2, positionMs = 10_000),
+            listOf(
+                BookTrack(0, 0, "first", "First"),
+                BookTrack(0, 1, "second", "Second"),
+                BookTrack(0, 2, "third", "Third"),
+            ),
+        )
+        backfillBookDuration(dao, id) { uri ->
+            when (uri) {
+                "first" -> 30_000L
+                "second" -> 20_000L
+                else -> 50_000L
+            }
+        }
+        var book = dao.findById(id)!!
+        assertEquals(100_000L, book.durationMs)
+        assertEquals(60_000L, book.elapsedBookTimeMs())
+
+        dao.savePlayback(id, 1, 5_000, 10, false)
+        book = dao.findById(id)!!
+        assertEquals(35_000L, book.elapsedBookTimeMs())
+    }
+
+    @Test
+    fun incompleteTrackDurationsDoNotProduceMisleadingProgress() = runBlocking {
+        val dao = database.bookDao()
+        val id = dao.insertBookWithTracks(
+            Book(sourceUri = "content://folder", title = "Folder", createdAt = 1, sourceType = "FOLDER"),
+            listOf(BookTrack(0, 0, "first", "First"), BookTrack(0, 1, "second", "Second")),
+        )
+        backfillBookDuration(dao, id) { uri -> if (uri == "first") 30_000L else null }
+        assertEquals(null, dao.findById(id)!!.durationMs)
+
+        backfillBookDuration(dao, id) { 20_000L }
+        assertEquals(50_000L, dao.findById(id)!!.durationMs)
+    }
+
+    @Test
+    fun migrationFromVersion4PreservesProgressAndAllowsIndependentTitles() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "book-migration-v4-title-test.db"
+        context.deleteDatabase(name)
+        val path = context.getDatabasePath(name)
+        path.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "sourceUri TEXT NOT NULL, title TEXT NOT NULL, createdAt INTEGER NOT NULL, lastPlayedAt INTEGER, " +
+                    "positionMs INTEGER NOT NULL DEFAULT 0, isFinished INTEGER NOT NULL DEFAULT 0, " +
+                    "sourceType TEXT NOT NULL DEFAULT 'FILE', trackIndex INTEGER NOT NULL DEFAULT 0, " +
+                    "durationMs INTEGER, elapsedBeforeCurrentTrackMs INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE book_tracks (bookId INTEGER NOT NULL, trackIndex INTEGER NOT NULL, " +
+                    "uri TEXT NOT NULL, title TEXT NOT NULL, durationMs INTEGER, PRIMARY KEY(bookId, trackIndex), " +
+                    "FOREIGN KEY(bookId) REFERENCES books(id) ON UPDATE NO ACTION ON DELETE CASCADE)",
+            )
+            db.execSQL("INSERT INTO books (sourceUri, title, createdAt, positionMs) VALUES ('content://audio/1', 'Original.mp3', 1, 12345)")
+            db.execSQL("INSERT INTO books (sourceUri, title, createdAt) VALUES ('content://audio/1', 'Original.mp3', 2)")
+            db.version = 4
+        }
+        val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
+            .addMigrations(BookDatabase.MIGRATION_4_5)
+            .build()
+        try {
+            val dao = migrated.bookDao()
+            val books = dao.observeBooks().first().sortedBy { it.id }
+            assertEquals("Original", books[0].displayTitle())
+            assertEquals(12345L, books[0].positionMs)
+            assertEquals(1, dao.renameBook(books[0].id, "New_title.mp3"))
+            assertEquals("New_title.mp3", dao.findById(books[0].id)!!.displayTitle())
+            assertEquals("Original", dao.findById(books[1].id)!!.displayTitle())
+            assertEquals(12345L, dao.findById(books[0].id)!!.positionMs)
+        } finally {
+            migrated.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun migrationPreservesExistingBooksAndInitializesPlaybackState() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "book-migration-test.db"
@@ -59,7 +154,10 @@ class BookDatabaseTest {
             db.version = 1
         }
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
-            .addMigrations(BookDatabase.MIGRATION_1_2, BookDatabase.MIGRATION_2_3)
+            .addMigrations(
+                BookDatabase.MIGRATION_1_2, BookDatabase.MIGRATION_2_3,
+                BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5,
+            )
             .build()
         try {
             val book = migrated.bookDao().observeBooks().first().single()
@@ -84,7 +182,7 @@ class BookDatabaseTest {
         )
         val first = dao.insertBookWithTracks(book, tracks)
         val second = dao.insertBookWithTracks(book, tracks)
-        dao.savePlayback(first, 1, 1200, 100, false, 0)
+        dao.savePlayback(first, 1, 1200, 100, false)
 
         assertEquals(listOf("Track 1", "Track 2"), dao.findTracks(first).map { it.title })
         assertEquals(1, dao.findById(first)!!.trackIndex)
@@ -108,7 +206,7 @@ class BookDatabaseTest {
             db.version = 2
         }
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
-            .addMigrations(BookDatabase.MIGRATION_2_3)
+            .addMigrations(BookDatabase.MIGRATION_2_3, BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5)
             .build()
         try {
             val book = migrated.bookDao().observeBooks().first().single()

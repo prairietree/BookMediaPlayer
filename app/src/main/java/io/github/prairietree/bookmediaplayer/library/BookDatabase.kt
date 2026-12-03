@@ -29,6 +29,7 @@ data class Book(
     @ColumnInfo(defaultValue = "0") val trackIndex: Int = 0,
     val durationMs: Long? = null,
     @ColumnInfo(defaultValue = "0") val elapsedBeforeCurrentTrackMs: Long = 0,
+    val customTitle: String? = null,
 )
 
 @Entity(
@@ -70,15 +71,47 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE id = :id")
     suspend fun findById(id: Long): Book?
 
+    @Query("SELECT * FROM books WHERE id = :id")
+    fun observeBook(id: Long): Flow<Book?>
+
+    @Query("UPDATE books SET customTitle = :title WHERE id = :id")
+    suspend fun renameBook(id: Long, title: String): Int
+
     @Query("SELECT * FROM books WHERE lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 1")
     suspend fun findMostRecentlyPlayed(): Book?
 
     @Query("SELECT * FROM book_tracks WHERE bookId = :bookId ORDER BY trackIndex")
     suspend fun findTracks(bookId: Long): List<BookTrack>
 
+    @Query("UPDATE books SET durationMs = :durationMs WHERE id = :id AND (durationMs IS NULL OR durationMs <= 0)")
+    suspend fun updateFileDuration(id: Long, durationMs: Long)
+
+    @Query(
+        "UPDATE book_tracks SET durationMs = :durationMs " +
+            "WHERE bookId = :bookId AND trackIndex = :trackIndex AND (durationMs IS NULL OR durationMs <= 0)",
+    )
+    suspend fun updateTrackDuration(bookId: Long, trackIndex: Int, durationMs: Long)
+
+    @Query(
+        "UPDATE books SET durationMs = (SELECT SUM(durationMs) FROM book_tracks WHERE bookId = :id), " +
+            "elapsedBeforeCurrentTrackMs = COALESCE((SELECT SUM(durationMs) FROM book_tracks " +
+            "WHERE bookId = :id AND book_tracks.trackIndex < books.trackIndex), 0) " +
+            "WHERE id = :id AND (durationMs IS NULL OR durationMs <= 0) " +
+            "AND EXISTS (SELECT 1 FROM book_tracks WHERE bookId = :id) " +
+            "AND NOT EXISTS (SELECT 1 FROM book_tracks WHERE bookId = :id AND (durationMs IS NULL OR durationMs <= 0))",
+    )
+    suspend fun updateTotalDuration(id: Long)
+
+    @Transaction
+    suspend fun updateTrackDurations(bookId: Long, durations: Map<Int, Long>) {
+        durations.forEach { (index, duration) -> updateTrackDuration(bookId, index, duration) }
+        updateTotalDuration(bookId)
+    }
+
     @Query(
         "UPDATE books SET trackIndex = :trackIndex, positionMs = :positionMs, lastPlayedAt = :lastPlayedAt, " +
-            "isFinished = :isFinished, elapsedBeforeCurrentTrackMs = :elapsedBeforeCurrentTrackMs WHERE id = :id",
+            "isFinished = :isFinished, elapsedBeforeCurrentTrackMs = COALESCE((SELECT SUM(durationMs) " +
+            "FROM book_tracks WHERE bookId = :id AND book_tracks.trackIndex < :trackIndex), 0) WHERE id = :id",
     )
     suspend fun savePlayback(
         id: Long,
@@ -86,7 +119,6 @@ interface BookDao {
         positionMs: Long,
         lastPlayedAt: Long,
         isFinished: Boolean,
-        elapsedBeforeCurrentTrackMs: Long,
     )
 
     @Query("DELETE FROM books WHERE id = :id")
@@ -99,7 +131,7 @@ interface BookDao {
     suspend fun resetProgress(id: Long)
 }
 
-@Database(entities = [Book::class, BookTrack::class], version = 4, exportSchema = false)
+@Database(entities = [Book::class, BookTrack::class], version = 5, exportSchema = false)
 abstract class BookDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
 
@@ -129,6 +161,11 @@ abstract class BookDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE book_tracks ADD COLUMN durationMs INTEGER")
             }
         }
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN customTitle TEXT")
+            }
+        }
 
         fun getInstance(context: Context): BookDatabase =
             instance ?: synchronized(this) {
@@ -136,7 +173,8 @@ abstract class BookDatabase : RoomDatabase() {
                     context.applicationContext,
                     BookDatabase::class.java,
                     "books.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .build().also { instance = it }
             }
     }
 }

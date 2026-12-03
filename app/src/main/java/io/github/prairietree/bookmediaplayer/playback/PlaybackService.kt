@@ -21,6 +21,7 @@ import com.google.common.util.concurrent.SettableFuture
 import io.github.prairietree.bookmediaplayer.library.BookDatabase
 import io.github.prairietree.bookmediaplayer.library.Book
 import io.github.prairietree.bookmediaplayer.library.BookTrack
+import io.github.prairietree.bookmediaplayer.library.displayTitle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -45,7 +49,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
     private var bookId: Long? = null
-    private var trackDurationsMs: List<Long?> = emptyList()
+    private var titleObserver: Job? = null
     private var hasPlayed = false
     private var lastPlayedAt: Long? = null
     private var finished = false
@@ -56,7 +60,6 @@ class PlaybackService : MediaSessionService() {
         val position: Long,
         val playedAt: Long,
         val finished: Boolean,
-        val elapsedBeforeCurrentTrackMs: Long,
         val result: CompletableDeferred<Boolean>? = null,
     )
 
@@ -74,7 +77,6 @@ class PlaybackService : MediaSessionService() {
                         request.position,
                         request.playedAt,
                         request.finished,
-                        request.elapsedBeforeCurrentTrackMs,
                     )
                     request.result?.complete(true)
                 } catch (error: SQLiteException) {
@@ -236,7 +238,7 @@ class PlaybackService : MediaSessionService() {
                 MediaItem.Builder()
                     .setMediaId(book.id.toString())
                     .setUri(track.uri)
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(book.title).setSubtitle(track.title).build())
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(book.displayTitle()).setSubtitle(track.title).build())
                     .build()
             }
         } else {
@@ -244,7 +246,7 @@ class PlaybackService : MediaSessionService() {
                 MediaItem.Builder()
                     .setMediaId(book.id.toString())
                     .setUri(book.sourceUri)
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(book.title).build())
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(book.displayTitle()).build())
                     .build(),
             )
         }
@@ -254,14 +256,33 @@ class PlaybackService : MediaSessionService() {
             return SessionResult.RESULT_ERROR_BAD_VALUE
         }
 
+        titleObserver?.cancel()
         bookId = book.id
-        trackDurationsMs = tracks.map { it.durationMs }
         hasPlayed = false
         lastPlayedAt = book.lastPlayedAt
         finished = book.isFinished
         val position = if (book.isFinished) 0 else resumePosition(book.positionMs, book.lastPlayedAt, System.currentTimeMillis())
         player.setMediaItems(items, startIndex, position)
         player.prepare()
+        titleObserver = serviceScope.launch {
+            BookDatabase.getInstance(applicationContext).bookDao().observeBook(id)
+                .map { it?.displayTitle() }
+                .distinctUntilChanged()
+                .catch { error ->
+                    if (error !is SQLiteException) throw error
+                    Log.e(TAG, "Failed to observe book title", error)
+                    mediaSession?.broadcastCustomCommand(SessionCommand(COMMAND_METADATA_ERROR, Bundle.EMPTY), Bundle.EMPTY)
+                }
+                .collect { title ->
+                    if (title != null && bookId == id && player.currentMediaItem?.mediaMetadata?.title?.toString() != title) {
+                        for (index in 0 until player.mediaItemCount) {
+                            val item = player.getMediaItemAt(index)
+                            val metadata = item.mediaMetadata.buildUpon().setTitle(title).build()
+                            player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata).build())
+                        }
+                    }
+                }
+        }
         if (autoplay) player.play()
         return SessionResult.RESULT_SUCCESS
     }
@@ -274,14 +295,12 @@ class PlaybackService : MediaSessionService() {
             return
         }
         val currentIndex = player.currentMediaItemIndex.coerceAtLeast(0)
-        val elapsedBeforeCurrentTrackMs = trackDurationsMs.take(currentIndex).sumOf { it ?: 0L }
         val request = SaveRequest(
             id,
             currentIndex,
             player.currentPosition.coerceAtLeast(0),
             playedAt,
             finished,
-            elapsedBeforeCurrentTrackMs,
             result,
         )
         if (saves.trySend(request).isFailure) {
@@ -310,6 +329,7 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_OPEN = "io.github.prairietree.bookmediaplayer.OPEN_BOOK"
         const val COMMAND_RESTORE = "io.github.prairietree.bookmediaplayer.RESTORE_LAST_BOOK"
         const val COMMAND_SAVE_ERROR = "io.github.prairietree.bookmediaplayer.SAVE_ERROR"
+        const val COMMAND_METADATA_ERROR = "io.github.prairietree.bookmediaplayer.METADATA_ERROR"
         const val ARG_BOOK_ID = "book_id"
     }
 }
