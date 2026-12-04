@@ -9,6 +9,27 @@ android {
     namespace = "io.github.prairietree.bookmediaplayer"
     compileSdk = 35
 
+    val signingVariables = listOf(
+        "SIGNING_KEYSTORE_PATH",
+        "SIGNING_STORE_PASSWORD",
+        "SIGNING_KEY_ALIAS",
+        "SIGNING_KEY_PASSWORD",
+    )
+    if (signingVariables.any { System.getenv(it) != null }) {
+        fun requiredSigningVariable(name: String): String =
+            System.getenv(name)?.takeIf { it.isNotBlank() }
+                ?: error("Missing required signing environment variable: $name")
+
+        signingConfigs {
+            create("ciRelease") {
+                storeFile = file(requiredSigningVariable("SIGNING_KEYSTORE_PATH"))
+                storePassword = requiredSigningVariable("SIGNING_STORE_PASSWORD")
+                keyAlias = requiredSigningVariable("SIGNING_KEY_ALIAS")
+                keyPassword = requiredSigningVariable("SIGNING_KEY_PASSWORD")
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "io.github.prairietree.bookmediaplayer"
         minSdk = 34
@@ -21,6 +42,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("ciRelease")
         }
     }
 
