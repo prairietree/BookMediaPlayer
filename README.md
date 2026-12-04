@@ -27,10 +27,15 @@ Select a book to play it; its track and position are saved periodically and
 when playback pauses or switches books. Use the sort menu above the library to
 order books by last played, last added, or title. Unplayed books follow played
 books when sorting by last played. Use the details icon on a book to see its
-saved progress, edit its title, reset it, or remove the book without changing playback.
+saved progress, edit its title, reset it, or remove the book. Its playback
+controls can start or pause the book, skip 15 seconds, navigate tracks, and
+adjust playback speed; speed is remembered separately for each book. The mini
+player continues to control the currently loaded book while viewing details.
+The sleep timer pauses the active book after the selected interval, continues
+when leaving details, and is cancelled when switching books or stopping the
+playback service.
 The progress bar on each book uses the total duration across its tracks. The
 app checks older books for missing durations in the background; if a duration
 cannot be read, the bar remains empty.
-Additional player
-controls such as sleep timers, custom skip intervals, and variable playback
-speed are not implemented yet.
+Additional player controls such as custom skip intervals are
+not implemented yet.

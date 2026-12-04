@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteException
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -50,6 +51,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var bookId: Long? = null
     private var titleObserver: Job? = null
+    private var sleepTimer: Job? = null
     private var hasPlayed = false
     private var lastPlayedAt: Long? = null
     private var finished = false
@@ -120,6 +122,17 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    finished = false
+                    enqueueSave(allowPreviouslyPlayed = true)
+                }
+            }
+
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady && hasPlayed && !finished) {
                     val target = resumePosition(player.currentPosition, lastPlayedAt, System.currentTimeMillis())
@@ -133,6 +146,8 @@ class PlaybackService : MediaSessionService() {
                 if (controller.uid == applicationInfo.uid) {
                     commands.add(SessionCommand(COMMAND_OPEN, Bundle.EMPTY))
                     commands.add(SessionCommand(COMMAND_RESTORE, Bundle.EMPTY))
+                    commands.add(SessionCommand(COMMAND_SET_SPEED, Bundle.EMPTY))
+                    commands.add(SessionCommand(COMMAND_SET_SLEEP_TIMER, Bundle.EMPTY))
                 }
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(commands.build())
@@ -169,6 +184,38 @@ class PlaybackService : MediaSessionService() {
                         val result = SettableFuture.create<SessionResult>()
                         serviceScope.launch {
                             val code = openMutex.withLock { restoreLastBook() }
+                            result.set(SessionResult(code))
+                        }
+                        result
+                    }
+                    COMMAND_SET_SPEED -> {
+                        val id = args.getLong(ARG_BOOK_ID, -1)
+                        val speed = args.getFloat(ARG_SPEED, Float.NaN)
+                        if (id <= 0 || !speed.isFinite() || speed !in 0.5f..3f) {
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                        }
+                        val result = SettableFuture.create<SessionResult>()
+                        serviceScope.launch {
+                            val code = openMutex.withLock { setBookSpeed(id, speed) }
+                            result.set(SessionResult(code))
+                        }
+                        result
+                    }
+                    COMMAND_SET_SLEEP_TIMER -> {
+                        val id = args.getLong(ARG_BOOK_ID, -1)
+                        val durationMs = args.getLong(ARG_TIMER_DURATION_MS, -1)
+                        if (id <= 0 || durationMs !in 0..MAX_SLEEP_TIMER_MS) {
+                            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                        }
+                        val result = SettableFuture.create<SessionResult>()
+                        serviceScope.launch {
+                            val code = openMutex.withLock {
+                                if (bookId != id) SessionResult.RESULT_ERROR_BAD_VALUE
+                                else {
+                                    setSleepTimer(durationMs)
+                                    SessionResult.RESULT_SUCCESS
+                                }
+                            }
                             result.set(SessionResult(code))
                         }
                         result
@@ -217,6 +264,43 @@ class PlaybackService : MediaSessionService() {
         return loadBook(id, autoplay = false)
     }
 
+    private suspend fun setBookSpeed(id: Long, speed: Float): Int {
+        if (bookId != id) return SessionResult.RESULT_ERROR_BAD_VALUE
+        val updated = try {
+            withContext(Dispatchers.IO) {
+                BookDatabase.getInstance(applicationContext).bookDao().setPlaybackSpeed(id, speed)
+            }
+        } catch (error: SQLiteException) {
+            Log.e(TAG, "Failed to save playback speed", error)
+            return SessionResult.RESULT_ERROR_IO
+        }
+        if (updated == 0) {
+            Log.w(TAG, "Cannot set speed for missing book $id")
+            return SessionResult.RESULT_ERROR_BAD_VALUE
+        }
+        player.setPlaybackSpeed(speed)
+        return SessionResult.RESULT_SUCCESS
+    }
+
+    private fun setSleepTimer(durationMs: Long) {
+        sleepTimer?.cancel()
+        sleepTimer = null
+        val deadline = if (durationMs == 0L) 0L else SystemClock.elapsedRealtime() + durationMs
+        mediaSession?.setSessionExtras(Bundle().apply { putLong(ARG_TIMER_DEADLINE, deadline) })
+        if (deadline != 0L) {
+            sleepTimer = serviceScope.launch {
+                var remaining = deadline - SystemClock.elapsedRealtime()
+                while (remaining > 0) {
+                    delay(remaining)
+                    remaining = deadline - SystemClock.elapsedRealtime()
+                }
+                player.pause()
+                sleepTimer = null
+                mediaSession?.setSessionExtras(Bundle().apply { putLong(ARG_TIMER_DEADLINE, 0) })
+            }
+        }
+    }
+
     private suspend fun loadBook(id: Long, autoplay: Boolean): Int {
         val bookAndTracks: Pair<Book, List<BookTrack>> = try {
             withContext(Dispatchers.IO) {
@@ -256,6 +340,7 @@ class PlaybackService : MediaSessionService() {
             return SessionResult.RESULT_ERROR_BAD_VALUE
         }
 
+        setSleepTimer(0)
         titleObserver?.cancel()
         bookId = book.id
         hasPlayed = false
@@ -263,6 +348,7 @@ class PlaybackService : MediaSessionService() {
         finished = book.isFinished
         val position = if (book.isFinished) 0 else resumePosition(book.positionMs, book.lastPlayedAt, System.currentTimeMillis())
         player.setMediaItems(items, startIndex, position)
+        player.setPlaybackSpeed(book.playbackSpeed)
         player.prepare()
         titleObserver = serviceScope.launch {
             BookDatabase.getInstance(applicationContext).bookDao().observeBook(id)
@@ -287,10 +373,10 @@ class PlaybackService : MediaSessionService() {
         return SessionResult.RESULT_SUCCESS
     }
 
-    private fun enqueueSave(result: CompletableDeferred<Boolean>? = null) {
+    private fun enqueueSave(result: CompletableDeferred<Boolean>? = null, allowPreviouslyPlayed: Boolean = false) {
         val id = bookId
         val playedAt = lastPlayedAt
-        if (id == null || playedAt == null || !hasPlayed) {
+        if (id == null || playedAt == null || (!hasPlayed && !allowPreviouslyPlayed)) {
             result?.complete(true)
             return
         }
@@ -330,6 +416,12 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_RESTORE = "io.github.prairietree.bookmediaplayer.RESTORE_LAST_BOOK"
         const val COMMAND_SAVE_ERROR = "io.github.prairietree.bookmediaplayer.SAVE_ERROR"
         const val COMMAND_METADATA_ERROR = "io.github.prairietree.bookmediaplayer.METADATA_ERROR"
+        const val COMMAND_SET_SPEED = "io.github.prairietree.bookmediaplayer.SET_SPEED"
+        const val COMMAND_SET_SLEEP_TIMER = "io.github.prairietree.bookmediaplayer.SET_SLEEP_TIMER"
         const val ARG_BOOK_ID = "book_id"
+        const val ARG_SPEED = "speed"
+        const val ARG_TIMER_DURATION_MS = "timer_duration_ms"
+        const val ARG_TIMER_DEADLINE = "timer_deadline"
+        private const val MAX_SLEEP_TIMER_MS = 90 * 60 * 1_000L
     }
 }

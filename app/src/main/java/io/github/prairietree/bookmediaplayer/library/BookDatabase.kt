@@ -30,6 +30,7 @@ data class Book(
     val durationMs: Long? = null,
     @ColumnInfo(defaultValue = "0") val elapsedBeforeCurrentTrackMs: Long = 0,
     val customTitle: String? = null,
+    @ColumnInfo(defaultValue = "1.0") val playbackSpeed: Float = 1f,
 )
 
 @Entity(
@@ -76,6 +77,9 @@ interface BookDao {
 
     @Query("UPDATE books SET customTitle = :title WHERE id = :id")
     suspend fun renameBook(id: Long, title: String): Int
+
+    @Query("UPDATE books SET playbackSpeed = :speed WHERE id = :id")
+    suspend fun setPlaybackSpeed(id: Long, speed: Float): Int
 
     @Query("SELECT * FROM books WHERE lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 1")
     suspend fun findMostRecentlyPlayed(): Book?
@@ -131,7 +135,7 @@ interface BookDao {
     suspend fun resetProgress(id: Long)
 }
 
-@Database(entities = [Book::class, BookTrack::class], version = 5, exportSchema = false)
+@Database(entities = [Book::class, BookTrack::class], version = 6, exportSchema = false)
 abstract class BookDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
 
@@ -166,6 +170,11 @@ abstract class BookDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE books ADD COLUMN customTitle TEXT")
             }
         }
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN playbackSpeed REAL NOT NULL DEFAULT 1.0")
+            }
+        }
 
         fun getInstance(context: Context): BookDatabase =
             instance ?: synchronized(this) {
@@ -173,7 +182,7 @@ abstract class BookDatabase : RoomDatabase() {
                     context.applicationContext,
                     BookDatabase::class.java,
                     "books.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build().also { instance = it }
             }
     }

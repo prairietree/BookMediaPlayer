@@ -30,6 +30,121 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlaybackServiceTest {
     @Test
+    fun sleepTimerPausesAndCanBeCancelledOrClearedBySwitchingBooks() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dao = BookDatabase.getInstance(context).bookDao()
+        val audio = File.createTempFile("sleep-test-", ".wav", context.cacheDir)
+        writeSilentWav(audio)
+        val uri = Uri.fromFile(audio).toString()
+        val first = dao.insert(Book(sourceUri = uri, title = "Sleep first", createdAt = 1))
+        val second = dao.insert(Book(sourceUri = uri, title = "Sleep second", createdAt = 2))
+        val future = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+        val controller = future.get(15, TimeUnit.SECONDS)
+        fun timer(bookId: Long, durationMs: Long): Int {
+            val args = Bundle().apply {
+                putLong(PlaybackService.ARG_BOOK_ID, bookId)
+                putLong(PlaybackService.ARG_TIMER_DURATION_MS, durationMs)
+            }
+            return onMain {
+                controller.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_SET_SLEEP_TIMER, Bundle.EMPTY), args)
+            }.get(15, TimeUnit.SECONDS).resultCode
+        }
+        fun waitFor(condition: () -> Boolean) {
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            while (!condition() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50)
+            assertTrue(condition())
+        }
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, first))
+            waitFor { onMain { controller.isPlaying } }
+            assertEquals(SessionResult.RESULT_ERROR_BAD_VALUE, timer(second, 1_000))
+            assertEquals(SessionResult.RESULT_ERROR_BAD_VALUE, timer(first, -1))
+            assertEquals(SessionResult.RESULT_SUCCESS, timer(first, 1_000))
+            waitFor { onMain { controller.sessionExtras.getLong(PlaybackService.ARG_TIMER_DEADLINE) > 0 } }
+            assertEquals(SessionResult.RESULT_SUCCESS, timer(first, 0))
+            SystemClock.sleep(1_200)
+            assertTrue(onMain { controller.isPlaying })
+            assertEquals(SessionResult.RESULT_SUCCESS, timer(first, 1_000))
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, second))
+            waitFor {
+                onMain {
+                    controller.currentMediaItem?.mediaId == second.toString() &&
+                        controller.sessionExtras.getLong(PlaybackService.ARG_TIMER_DEADLINE) == 0L
+                }
+            }
+            SystemClock.sleep(1_200)
+            assertTrue(onMain { controller.isPlaying })
+            assertEquals(SessionResult.RESULT_SUCCESS, timer(second, 500))
+            waitFor { onMain { !controller.playWhenReady && controller.sessionExtras.getLong(PlaybackService.ARG_TIMER_DEADLINE) == 0L } }
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            dao.delete(first)
+            dao.delete(second)
+            audio.delete()
+        }
+    }
+
+    @Test
+    fun playbackSpeedIsSavedPerBookAndRestoredWhenSwitching() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dao = BookDatabase.getInstance(context).bookDao()
+        val audio = File.createTempFile("speed-test-", ".wav", context.cacheDir)
+        writeSilentWav(audio)
+        val uri = Uri.fromFile(audio).toString()
+        val first = dao.insert(Book(sourceUri = uri, title = "First speed", createdAt = 1))
+        val second = dao.insert(Book(sourceUri = uri, title = "Second speed", createdAt = 2))
+        val future = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+        val controller = future.get(15, TimeUnit.SECONDS)
+        fun setSpeed(bookId: Long, speed: Float): Int {
+            val args = Bundle().apply {
+                putLong(PlaybackService.ARG_BOOK_ID, bookId)
+                putFloat(PlaybackService.ARG_SPEED, speed)
+            }
+            return onMain {
+                controller.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_SET_SPEED, Bundle.EMPTY), args)
+            }.get(15, TimeUnit.SECONDS).resultCode
+        }
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, first))
+            assertEquals(SessionResult.RESULT_SUCCESS, setSpeed(first, 1.5f))
+            assertEquals(1.5f, dao.findById(first)!!.playbackSpeed, 0f)
+            assertEquals(SessionResult.RESULT_ERROR_BAD_VALUE, setSpeed(first, Float.NaN))
+            assertEquals(SessionResult.RESULT_ERROR_BAD_VALUE, setSpeed(second, 2f))
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, second))
+            val secondDeadline = SystemClock.elapsedRealtime() + 5_000
+            while (onMain { controller.currentMediaItem?.mediaId != second.toString() } &&
+                SystemClock.elapsedRealtime() < secondDeadline
+            ) {
+                SystemClock.sleep(50)
+            }
+            assertEquals(1f, onMain { controller.playbackParameters.speed }, 0f)
+            assertEquals(SessionResult.RESULT_SUCCESS, setSpeed(second, 0.75f))
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, first))
+            val firstDeadline = SystemClock.elapsedRealtime() + 5_000
+            while (onMain { controller.currentMediaItem?.mediaId != first.toString() } &&
+                SystemClock.elapsedRealtime() < firstDeadline
+            ) {
+                SystemClock.sleep(50)
+            }
+            assertEquals(1.5f, onMain { controller.playbackParameters.speed }, 0f)
+            assertEquals(0.75f, dao.findById(second)!!.playbackSpeed, 0f)
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            dao.delete(first)
+            dao.delete(second)
+            audio.delete()
+        }
+    }
+
+    @Test
     fun renamingPlayingMultiTrackBookUpdatesAllTrackMetadataWithoutRestarting() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val database = BookDatabase.getInstance(context)

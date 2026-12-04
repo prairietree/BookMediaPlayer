@@ -49,6 +49,14 @@
     <string name="replay">Replay</string>
     <string name="seek_back_15_description">Rewind 15 seconds</string>
     <string name="seek_forward_15_description">Fast forward 15 seconds</string>
+    <string name="previous_track">Previous track</string>
+    <string name="next_track">Next track</string>
+    <string name="playback_speed_label">Speed: %1$s×</string>
+    <string name="playback_speed_option">%1$s×</string>
+    <string name="sleep_timer">Sleep</string>
+    <string name="sleep_timer_active">Sleep: %1$dm</string>
+    <string name="sleep_timer_off">Off</string>
+    <string name="sleep_timer_minutes">%1$d minutes</string>
     <string name="unknown_duration">--:--:--</string>
     <string name="playback_progress">%1$s / %2$s</string>
     <string name="saved_progress">Saved progress: %1$s / %2$s</string>
@@ -58,4 +66,6 @@
     <string name="playback_connection_error">Could not connect to the player. Restart the app and try again.</string>
     <string name="playback_save_error">Could not save the playback position. Check device storage.</string>
     <string name="playback_metadata_error">Could not update the player’s book title. Restart the app and try again.</string>
+    <string name="playback_speed_error">Could not save the playback speed. Please try again.</string>
+    <string name="sleep_timer_error">Could not set the sleep timer. Please try again.</string>
 </resources>

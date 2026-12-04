@@ -12,18 +12,25 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.prairietree.bookmediaplayer.library.Book
 import io.github.prairietree.bookmediaplayer.library.BookDatabase
+import io.github.prairietree.bookmediaplayer.library.BookTrack
 import io.github.prairietree.bookmediaplayer.playback.PlaybackService
 import java.io.File
 import java.nio.ByteBuffer
@@ -58,7 +65,13 @@ class BookDetailsTest {
         val ids = runBlocking {
             listOf(
                 dao.insert(Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Test Playing", createdAt = 1, lastPlayedAt = Long.MAX_VALUE)),
-                dao.insert(Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Test Other", createdAt = 2, lastPlayedAt = Long.MAX_VALUE - 1, positionMs = 12_000, durationMs = 60_000)),
+                dao.insertBookWithTracks(
+                    Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Test Other", createdAt = 2, lastPlayedAt = Long.MAX_VALUE - 1, positionMs = 12_000, durationMs = 120_000, sourceType = "FOLDER"),
+                    listOf(
+                        BookTrack(0, 0, Uri.fromFile(audio).toString(), "First", 60_000),
+                        BookTrack(0, 1, Uri.fromFile(audio).toString(), "Second", 60_000),
+                    ),
+                ),
             )
         }
         lateinit var future: com.google.common.util.concurrent.ListenableFuture<MediaController>
@@ -110,7 +123,7 @@ class BookDetailsTest {
                 compose.runOnIdle { renamed = controller.currentMediaItem?.mediaMetadata?.title?.toString() == "Renamed_book.mp3" }
                 renamed
             }
-            compose.onNodeWithText("Renamed_book.mp3").assertIsDisplayed()
+            compose.onAllNodesWithText("Renamed_book.mp3").onFirst().assertIsDisplayed()
             compose.runOnIdle {
                 assertTrue(controller.isPlaying)
                 assertTrue(controller.currentPosition >= positionBeforeRename)
@@ -122,21 +135,119 @@ class BookDetailsTest {
                 useUnmergedTree = true,
             ).performClick()
             compose.onNodeWithText("Details Test Other").assertIsDisplayed()
-            compose.onNodeWithText("Saved progress: 0:00:12 / 0:01:00").assertIsDisplayed()
+            compose.onNodeWithText("Saved progress: 0:00:12 / 0:02:00").assertIsDisplayed()
             compose.onNodeWithText("Play").assertDoesNotExist()
+            val detailsControls = hasAnyAncestor(hasTestTag("details-transport"))
+            compose.onNode(hasTestTag("mini-player")).assertIsDisplayed()
+            val progress = compose.onNode(
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo) and
+                    hasAnyAncestor(hasTestTag("details-player-card")),
+            ).fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+            assertEquals(0.1f, progress, 0.001f)
+            compose.onNode(hasContentDescription("Rewind 15 seconds") and detailsControls).assertIsNotEnabled()
+            compose.onNode(hasContentDescription("Next track") and detailsControls).assertIsNotEnabled()
+            compose.onNodeWithText("Speed: 1×").assertIsNotEnabled()
+            compose.onNodeWithText("Sleep").assertIsNotEnabled()
+            compose.onNode(hasContentDescription("Play") and detailsControls).performClick()
+            compose.waitUntil(10_000) {
+                var active = false
+                compose.runOnIdle { active = controller.isPlaying && controller.currentMediaItem?.mediaId == ids[1].toString() }
+                active
+            }
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasContentDescription("Pause") and detailsControls and isEnabled())
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(hasContentDescription("Pause") and detailsControls).performClick()
+            compose.waitUntil(5_000) {
+                var paused = false
+                compose.runOnIdle { paused = !controller.isPlaying }
+                paused
+            }
+            var beforeSeek = 0L
+            compose.runOnIdle { beforeSeek = controller.currentPosition }
+            compose.onNode(hasContentDescription("Fast forward 15 seconds") and detailsControls).performClick()
+            compose.waitUntil(5_000) {
+                var moved = false
+                compose.runOnIdle { moved = controller.currentPosition >= beforeSeek + 14_000 }
+                moved
+            }
+            compose.onNode(hasContentDescription("Next track") and detailsControls).performClick()
+            compose.waitUntil(5_000) {
+                var next = false
+                compose.runOnIdle { next = controller.currentMediaItemIndex == 1 }
+                next
+            }
+            compose.onNode(hasContentDescription("Previous track") and detailsControls).performClick()
+            compose.waitUntil(5_000) {
+                var previous = false
+                compose.runOnIdle { previous = controller.currentMediaItemIndex == 0 }
+                previous
+            }
+            compose.onNode(hasContentDescription("Next track") and detailsControls).performClick()
+            compose.waitUntil(5_000) {
+                var next = false
+                compose.runOnIdle { next = controller.currentMediaItemIndex == 1 }
+                next
+            }
+            compose.onNode(hasContentDescription("Fast forward 15 seconds") and detailsControls).performClick()
+            compose.waitUntil(5_000) {
+                var moved = false
+                compose.runOnIdle { moved = controller.currentPosition >= 14_000 }
+                moved
+            }
+            compose.onNode(hasContentDescription("Previous track") and detailsControls).performClick()
+            compose.waitUntil(5_000) {
+                var restarted = false
+                compose.runOnIdle { restarted = controller.currentMediaItemIndex == 1 && controller.currentPosition == 0L }
+                restarted
+            }
+            compose.onNodeWithText("Speed: 1×").performClick()
+            compose.onNodeWithText("1.5×").performClick()
+            compose.waitUntil(5_000) {
+                var speedChanged = false
+                compose.runOnIdle { speedChanged = controller.playbackParameters.speed == 1.5f }
+                speedChanged
+            }
+            assertEquals(1.5f, runBlocking { dao.findById(ids[1])!!.playbackSpeed }, 0f)
+            compose.onNodeWithText("Sleep").performClick()
+            compose.onNodeWithText("30 minutes").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("Sleep: 30m")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Sleep: 30m").performClick()
+            compose.onNodeWithText("Off").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("Sleep")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Sleep").performClick()
+            compose.onNodeWithText("15 minutes").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("Sleep: 15m")).fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNode(hasContentDescription("Back to library")).performClick()
             compose.onNodeWithText("My Books").assertIsDisplayed()
+            compose.onNode(
+                hasClickAction() and hasAnyDescendant(hasText("Renamed_book.mp3")) and
+                    hasAnyDescendant(hasContentDescription("Book details")),
+                useUnmergedTree = true,
+            ).performClick()
+            compose.waitUntil(10_000) {
+                var playing = false
+                compose.runOnIdle { playing = controller.isPlaying && controller.currentMediaItem?.mediaId == ids[0].toString() }
+                playing
+            }
             compose.onNode(
                 hasContentDescription("Book details") and
                     hasAnyAncestor(hasAnyChild(hasText("Details Test Other"))),
                 useUnmergedTree = true,
             ).performClick()
-            compose.onNodeWithText("Reset progress").performClick()
+            compose.onNodeWithText("Reset progress").performScrollTo().performClick()
             compose.waitUntil(5_000) {
-                compose.onAllNodes(hasText("Saved progress: 0:00:00 / 0:01:00"))
+                compose.onAllNodes(hasText("Saved progress: 0:00:00 / 0:02:00"))
                     .fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Remove book").performClick()
+            compose.onNodeWithText("Remove book").performScrollTo().performClick()
             compose.onNodeWithText("Remove this book?").assertIsDisplayed()
             compose.onNodeWithText("Cancel").performClick()
             compose.onNodeWithText("Details Test Other").assertIsDisplayed()

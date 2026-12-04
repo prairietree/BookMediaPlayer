@@ -121,13 +121,14 @@ class BookDatabaseTest {
             db.version = 4
         }
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
-            .addMigrations(BookDatabase.MIGRATION_4_5)
+            .addMigrations(BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6)
             .build()
         try {
             val dao = migrated.bookDao()
             val books = dao.observeBooks().first().sortedBy { it.id }
             assertEquals("Original", books[0].displayTitle())
             assertEquals(12345L, books[0].positionMs)
+            assertEquals(1f, books[0].playbackSpeed, 0f)
             assertEquals(1, dao.renameBook(books[0].id, "New_title.mp3"))
             assertEquals("New_title.mp3", dao.findById(books[0].id)!!.displayTitle())
             assertEquals("Original", dao.findById(books[1].id)!!.displayTitle())
@@ -156,7 +157,7 @@ class BookDatabaseTest {
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
             .addMigrations(
                 BookDatabase.MIGRATION_1_2, BookDatabase.MIGRATION_2_3,
-                BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5,
+                BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6,
             )
             .build()
         try {
@@ -206,7 +207,10 @@ class BookDatabaseTest {
             db.version = 2
         }
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
-            .addMigrations(BookDatabase.MIGRATION_2_3, BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5)
+            .addMigrations(
+                BookDatabase.MIGRATION_2_3, BookDatabase.MIGRATION_3_4,
+                BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6,
+            )
             .build()
         try {
             val book = migrated.bookDao().observeBooks().first().single()

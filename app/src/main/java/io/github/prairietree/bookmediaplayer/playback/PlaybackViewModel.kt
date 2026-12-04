@@ -3,6 +3,7 @@ package io.github.prairietree.bookmediaplayer.playback
 import android.app.Application
 import android.content.ComponentName
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 data class PlaybackState(
     val isConnected: Boolean = false,
     val isOpening: Boolean = false,
+    val isChangingSpeed: Boolean = false,
     val bookId: Long? = null,
     val title: String? = null,
     val trackTitle: String? = null,
@@ -38,6 +40,9 @@ data class PlaybackState(
     val isFinished: Boolean = false,
     val positionMs: Long = 0,
     val durationMs: Long? = null,
+    val playbackSpeed: Float = 1f,
+    val sleepTimerDeadline: Long = 0,
+    val sleepTimerRemainingMs: Long = 0,
     @StringRes val error: Int? = null,
 )
 
@@ -60,6 +65,10 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         val token = SessionToken(application, ComponentName(application, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(application, token)
             .setListener(object : MediaController.Listener {
+                override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+                    updateSleepTimer(extras)
+                }
+
                 override fun onDisconnected(controller: MediaController) {
                     _state.update { it.copy(isConnected = false, error = R.string.playback_connection_error) }
                 }
@@ -83,6 +92,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 controller = controllerFuture.get().also {
                     it.addListener(playerListener)
                     updatePlayerState(it)
+                    updateSleepTimer(it.sessionExtras)
                     it.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_RESTORE, Bundle.EMPTY), Bundle.EMPTY)
                 }
                 _state.update { it.copy(isConnected = true) }
@@ -98,6 +108,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             while (isActive) {
                 controller?.let { updatePlayerState(it) }
+                updateSleepTimerRemaining()
                 delay(1_000)
             }
         }
@@ -127,6 +138,11 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         }, executor)
     }
 
+    fun activateOrToggle(id: Long) {
+        if (_state.value.isOpening) return
+        if (activeController(id) != null) togglePlayback() else openBook(id)
+    }
+
     fun togglePlayback() {
         controller?.let {
             if (it.playWhenReady && it.playbackState != Player.STATE_ENDED && it.playerError == null) {
@@ -151,6 +167,95 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         player.seekTo(target)
     }
 
+    fun seekBookBy(id: Long, deltaMs: Long) {
+        if (activeController(id) != null) seekBy(deltaMs)
+    }
+
+    fun previousTrack(id: Long) {
+        val player = activeController(id) ?: return
+        if (player.mediaItemCount < 2) return
+        val target = previousTrackIndex(player.currentMediaItemIndex, player.currentPosition)
+        player.seekTo(target, 0)
+    }
+
+    fun nextTrack(id: Long) {
+        val player = activeController(id) ?: return
+        if (player.currentMediaItemIndex < player.mediaItemCount - 1) player.seekToNextMediaItem()
+    }
+
+    fun setBookSpeed(id: Long, speed: Float) {
+        val player = activeController(id) ?: return
+        if (_state.value.isChangingSpeed) return
+        _state.update { it.copy(isChangingSpeed = true, error = null) }
+        val args = Bundle().apply {
+            putLong(PlaybackService.ARG_BOOK_ID, id)
+            putFloat(PlaybackService.ARG_SPEED, speed)
+        }
+        val result = player.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_SET_SPEED, Bundle.EMPTY), args)
+        result.addListener({
+            try {
+                if (result.get().resultCode != SessionResult.RESULT_SUCCESS) {
+                    Log.e(TAG, "Failed to set playback speed")
+                    _state.update { it.copy(error = R.string.playback_speed_error) }
+                }
+            } catch (error: ExecutionException) {
+                Log.e(TAG, "Failed to set playback speed", error)
+                _state.update { it.copy(error = R.string.playback_speed_error) }
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                Log.e(TAG, "Setting playback speed interrupted", error)
+                _state.update { it.copy(error = R.string.playback_speed_error) }
+            } finally {
+                _state.update { it.copy(isChangingSpeed = false) }
+            }
+        }, executor)
+    }
+
+    fun setSleepTimer(id: Long, durationMs: Long) {
+        val player = activeController(id) ?: return
+        val args = Bundle().apply {
+            putLong(PlaybackService.ARG_BOOK_ID, id)
+            putLong(PlaybackService.ARG_TIMER_DURATION_MS, durationMs)
+        }
+        val result = player.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_SET_SLEEP_TIMER, Bundle.EMPTY), args)
+        result.addListener({
+            try {
+                if (result.get().resultCode != SessionResult.RESULT_SUCCESS) {
+                    Log.e(TAG, "Failed to set sleep timer")
+                    _state.update { it.copy(error = R.string.sleep_timer_error) }
+                }
+            } catch (error: ExecutionException) {
+                Log.e(TAG, "Failed to set sleep timer", error)
+                _state.update { it.copy(error = R.string.sleep_timer_error) }
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                Log.e(TAG, "Setting sleep timer interrupted", error)
+                _state.update { it.copy(error = R.string.sleep_timer_error) }
+            }
+        }, executor)
+    }
+
+    private fun updateSleepTimer(extras: Bundle) {
+        val deadline = extras.getLong(PlaybackService.ARG_TIMER_DEADLINE, 0)
+        _state.update {
+            it.copy(
+                sleepTimerDeadline = deadline,
+                sleepTimerRemainingMs = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0),
+            )
+        }
+    }
+
+    private fun updateSleepTimerRemaining() {
+        _state.update {
+            it.copy(sleepTimerRemainingMs = (it.sleepTimerDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        }
+    }
+
+    private fun activeController(id: Long): MediaController? =
+        controller?.takeIf {
+            !_state.value.isOpening && it.currentMediaItem?.mediaId == id.toString()
+        }
+
     private fun updatePlayerState(player: Player) {
         _state.update {
             it.copy(
@@ -163,6 +268,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 isFinished = player.playbackState == Player.STATE_ENDED,
                 positionMs = player.currentPosition.coerceAtLeast(0),
                 durationMs = player.duration.takeUnless { duration -> duration == C.TIME_UNSET || duration < 0 },
+                playbackSpeed = player.playbackParameters.speed,
             )
         }
     }
