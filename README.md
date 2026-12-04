@@ -20,6 +20,11 @@ The workflow can also be started manually from the Actions tab.
 Increase `versionCode` in `app/build.gradle.kts` for each new release so Android
 can distinguish updates; update `versionName` to match the release version.
 
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 The repository must have the Actions secrets `SIGNING_KEYSTORE_BASE64`
 (the base64-encoded JKS file), `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`,
 and `SIGNING_KEY_PASSWORD`. Keep the original keystore and its passwords backed
