@@ -37,10 +37,12 @@ jobs:
           printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$SIGNING_KEYSTORE_PATH"
           chmod 600 "$SIGNING_KEYSTORE_PATH"
           ./gradlew --no-daemon assembleRelease
+      - name: Rename release APK
+        run: mv app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/book-media-player-release.apk
       - uses: actions/upload-artifact@v6
         with:
           name: BookMediaPlayer-release
-          path: app/build/outputs/apk/release/app-release.apk
+          path: app/build/outputs/apk/release/book-media-player-release.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -56,5 +58,5 @@ jobs:
           name: BookMediaPlayer-release
       - uses: softprops/action-gh-release@v3
         with:
-          files: app-release.apk
+          files: book-media-player-release.apk
           fail_on_unmatched_files: true
