@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">BookMediaPlayer</string>
     <string name="library_title">My Books</string>
+    <string name="search_books_hint">Search My Books</string>
+    <string name="clear_search">Clear search</string>
     <string name="sort_by">Sort by: %1$s</string>
     <string name="sort_last_played">Last played</string>
     <string name="sort_last_added">Last added</string>
