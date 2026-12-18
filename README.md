@@ -61,3 +61,39 @@ app checks older books for missing durations in the background; if a duration
 cannot be read, the bar remains empty.
 Additional player controls such as custom skip intervals are
 not implemented yet.
+
+## Book Tags
+
+BookMediaPlayer now supports tagging books with short text labels. A book can have zero or more tags, and a tag can belong to multiple books.
+
+- Add, rename, and remove tags through the "Manage Tags" option in the navigation drawer
+- Tags are persistent across app restarts
+- Renaming a tag preserves its associations with books
+- Deleting a tag removes its associations without deleting books from the library
+- Existing books start with no tags
+- Book-tag relationships are stored in the database and automatically managed by the app
+
+### Implementation Details
+
+**Database Changes:**
+- Added `tags` table with columns for ID and label (unique)
+- Added `book_tag` junction table to associate books with tags
+- Implemented non-destructive migration from version 6 to 7
+- Preserve existing books, tracks, and playback data during upgrade
+- Existing books start with no tags
+
+**Data Layer:**
+- Added Room DAO operations for tags and book-tag relationships
+- Prevent duplicate relationships using database constraints
+- Data access methods for managing tags and associations
+
+## Book Tags
+
+BookMediaPlayer now supports tagging books with short text labels. A book can have zero or more tags, and a tag can belong to multiple books.
+
+- Add, rename, and remove tags through the "Manage Tags" option in the navigation drawer
+- Tags are persistent across app restarts
+- Renaming a tag preserves its associations with books
+- Deleting a tag removes its associations without deleting books from the library
+- Existing books start with no tags
+- Book-tag relationships are stored in the database and automatically managed by the app

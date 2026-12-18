@@ -79,7 +79,15 @@
     <string name="playback_open_error">Could not open the book or save the previous position.</string>
     <string name="playback_connection_error">Could not connect to the player. Restart the app and try again.</string>
     <string name="playback_save_error">Could not save the playback position. Check device storage.</string>
-    <string name="playback_metadata_error">Could not update the player’s book title. Restart the app and try again.</string>
+    <string name="playback_metadata_error">Could not update the player\'s book title. Restart the app and try again.</string>
     <string name="playback_speed_error">Could not save the playback speed. Please try again.</string>
     <string name="sleep_timer_error">Could not set the sleep timer. Please try again.</string>
+    <string name="manage_tags_title">Manage Tags</string>
+    <string name="tag_label_hint">Tag label</string>
+    <string name="add_tag_button">Add Tag</string>
+    <string name="delete_tag_confirm_title">Delete this tag?</string>
+    <string name="delete_tag_confirm_message">All books assigned to this tag will still be in your library, but the tag assignment will be removed.</string>
+    <string name="tag_already_exists">A tag with that label already exists</string>
+    <string name="invalid_tag_label">Enter a label for the tag</string>
+.  <string name="tag_added_successfully">Tag added successfully</string>
 </resources>
