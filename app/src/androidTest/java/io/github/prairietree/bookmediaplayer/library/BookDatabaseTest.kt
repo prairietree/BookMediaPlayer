@@ -121,7 +121,7 @@ class BookDatabaseTest {
             db.version = 4
         }
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
-            .addMigrations(BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6)
+            .addMigrations(BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6, BookDatabase.MIGRATION_6_7)
             .build()
         try {
             val dao = migrated.bookDao()
@@ -157,7 +157,7 @@ class BookDatabaseTest {
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
             .addMigrations(
                 BookDatabase.MIGRATION_1_2, BookDatabase.MIGRATION_2_3,
-                BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6,
+                BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6, BookDatabase.MIGRATION_6_7,
             )
             .build()
         try {
@@ -209,7 +209,7 @@ class BookDatabaseTest {
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
             .addMigrations(
                 BookDatabase.MIGRATION_2_3, BookDatabase.MIGRATION_3_4,
-                BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6,
+                BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6, BookDatabase.MIGRATION_6_7,
             )
             .build()
         try {
@@ -222,5 +222,127 @@ class BookDatabaseTest {
             migrated.close()
             context.deleteDatabase(name)
         }
+    }
+
+    @Test
+    fun migrationFromVersion6CreatesEmptyTagTablesAndPreservesLibrary() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "book-migration-v6-tags-test.db"
+        context.deleteDatabase(name)
+        val path = context.getDatabasePath(name)
+        path.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "sourceUri TEXT NOT NULL, title TEXT NOT NULL, createdAt INTEGER NOT NULL, lastPlayedAt INTEGER, " +
+                    "positionMs INTEGER NOT NULL DEFAULT 0, isFinished INTEGER NOT NULL DEFAULT 0, " +
+                    "sourceType TEXT NOT NULL DEFAULT 'FILE', trackIndex INTEGER NOT NULL DEFAULT 0, " +
+                    "durationMs INTEGER, elapsedBeforeCurrentTrackMs INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE book_tracks (bookId INTEGER NOT NULL, trackIndex INTEGER NOT NULL, " +
+                    "uri TEXT NOT NULL, title TEXT NOT NULL, durationMs INTEGER, PRIMARY KEY(bookId, trackIndex), " +
+                    "FOREIGN KEY(bookId) REFERENCES books(id) ON UPDATE NO ACTION ON DELETE CASCADE)",
+            )
+            db.execSQL(
+                "INSERT INTO books (sourceUri, title, createdAt, lastPlayedAt, positionMs, trackIndex, durationMs) " +
+                    "VALUES ('content://folder/1', 'Folder', 1, 5, 2000, 1, 90000)",
+            )
+            db.execSQL(
+                "INSERT INTO book_tracks (bookId, trackIndex, uri, title, durationMs) VALUES " +
+                    "(1, 0, 'content://audio/1', 'Track 0', 40000)",
+            )
+            db.execSQL(
+                "INSERT INTO book_tracks (bookId, trackIndex, uri, title, durationMs) VALUES " +
+                    "(1, 1, 'content://audio/2', 'Track 1', 50000)",
+            )
+            db.version = 6
+        }
+        val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
+            .addMigrations(BookDatabase.MIGRATION_6_7)
+            .build()
+        try {
+            val bookDao = migrated.bookDao()
+            val tagDao = migrated.tagDao()
+            val book = bookDao.observeBooks().first().single()
+            assertEquals("Folder", book.title)
+            assertEquals(2000L, book.positionMs)
+            assertEquals(1, book.trackIndex)
+            assertEquals(90_000L, book.durationMs)
+            assertEquals(5L, book.lastPlayedAt)
+            assertEquals(listOf("Track 0", "Track 1"), bookDao.findTracks(book.id).map { it.title })
+            assertEquals(emptyList<TagWithCount>(), tagDao.observeTagsWithCounts().first())
+            assertEquals(emptyList<Long>(), tagDao.findTagIdsForBook(book.id))
+        } finally {
+            migrated.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun duplicateTagLabelsAreRejectedAndAssignmentsAreIdempotent() = runBlocking {
+        val tagDao = database.tagDao()
+        val bookDao = database.bookDao()
+        val bookId = bookDao.insert(Book(sourceUri = "content://audio/1", title = "Tagged", createdAt = 1))
+
+        val tagId = tagDao.insert(Tag(label = "favorites"))
+        assertEquals(-1L, tagDao.insert(Tag(label = "favorites")))
+        assertEquals(1L, tagDao.findByLabel("favorites")?.id)
+
+        assertEquals(bookId, tagDao.assignTagToBook(BookTag(bookId, tagId)))
+        assertEquals(-1L, tagDao.assignTagToBook(BookTag(bookId, tagId)))
+        assertEquals(listOf(tagId), tagDao.findTagIdsForBook(bookId))
+    }
+
+    @Test
+    fun tagCountsReflectAssignmentsAndOrderingIsCaseInsensitive() = runBlocking {
+        val tagDao = database.tagDao()
+        val bookDao = database.bookDao()
+        val first = bookDao.insert(Book(sourceUri = "content://audio/1", title = "One", createdAt = 1))
+        val second = bookDao.insert(Book(sourceUri = "content://audio/2", title = "Two", createdAt = 2))
+        val alpha = tagDao.insert(Tag(label = "alpha"))
+        val beta = tagDao.insert(Tag(label = "Beta"))
+        val gamma = tagDao.insert(Tag(label = "gamma"))
+
+        tagDao.assignTagToBook(BookTag(first, alpha))
+        tagDao.assignTagToBook(BookTag(second, alpha))
+        tagDao.assignTagToBook(BookTag(second, beta))
+
+        val tags = tagDao.observeTagsWithCounts().first()
+        assertEquals(listOf(alpha, beta, gamma), tags.map { it.id })
+        assertEquals(listOf(2, 1, 0), tags.map { it.bookCount })
+    }
+
+    @Test
+    fun renamingTagKeepsAssociationsAndDeletingTagRemovesOnlyAssociations() = runBlocking {
+        val tagDao = database.tagDao()
+        val bookDao = database.bookDao()
+        val bookId = bookDao.insert(Book(sourceUri = "content://audio/1", title = "Tagged", createdAt = 1))
+        val tagId = tagDao.insert(Tag(label = "old label"))
+        tagDao.assignTagToBook(BookTag(bookId, tagId))
+
+        assertEquals(1, tagDao.rename(tagId, "new label"))
+        assertEquals("new label", tagDao.findByLabel("new label")?.label)
+        assertEquals(listOf(tagId), tagDao.findTagIdsForBook(bookId))
+
+        tagDao.deleteWithAssociations(tagId)
+        assertEquals(null, tagDao.findByLabel("new label"))
+        assertEquals(emptyList<Long>(), tagDao.findTagIdsForBook(bookId))
+        assertEquals("Tagged", bookDao.findById(bookId)?.title)
+    }
+
+    @Test
+    fun unassigningTagRemovesOnlyTheSingleAssociation() = runBlocking {
+        val tagDao = database.tagDao()
+        val bookDao = database.bookDao()
+        val first = bookDao.insert(Book(sourceUri = "content://audio/1", title = "One", createdAt = 1))
+        val second = bookDao.insert(Book(sourceUri = "content://audio/2", title = "Two", createdAt = 2))
+        val tagId = tagDao.insert(Tag(label = "shared"))
+        tagDao.assignTagToBook(BookTag(first, tagId))
+        tagDao.assignTagToBook(BookTag(second, tagId))
+
+        assertEquals(1, tagDao.unassignTagFromBook(first, tagId))
+        assertEquals(emptyList<Long>(), tagDao.findTagIdsForBook(first))
+        assertEquals(listOf(tagId), tagDao.findTagIdsForBook(second))
     }
 }

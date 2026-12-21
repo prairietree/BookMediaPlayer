@@ -6,6 +6,8 @@ import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
@@ -49,6 +51,45 @@ data class BookTrack(
     val uri: String,
     val title: String,
     val durationMs: Long? = null,
+)
+
+@Entity(
+    tableName = "tags",
+    indices = [Index(value = ["label"], unique = true, name = "index_tags_label_unique")],
+)
+data class Tag(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String,
+)
+
+@Entity(
+    tableName = "book_tags",
+    primaryKeys = ["bookId", "tagId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = Book::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = Tag::class,
+            parentColumns = ["id"],
+            childColumns = ["tagId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("tagId")],
+)
+data class BookTag(
+    val bookId: Long,
+    val tagId: Long,
+)
+
+data class TagWithCount(
+    val id: Long,
+    val label: String,
+    val bookCount: Int,
 )
 
 @Dao
@@ -135,9 +176,46 @@ interface BookDao {
     suspend fun resetProgress(id: Long)
 }
 
-@Database(entities = [Book::class, BookTrack::class], version = 6, exportSchema = false)
+@Dao
+interface TagDao {
+    @Query(
+        "SELECT tags.id AS id, tags.label AS label, " +
+            "(SELECT COUNT(*) FROM book_tags WHERE book_tags.tagId = tags.id) AS bookCount " +
+            "FROM tags ORDER BY tags.label COLLATE NOCASE",
+    )
+    fun observeTagsWithCounts(): Flow<List<TagWithCount>>
+
+    @Query("SELECT * FROM tags WHERE label = :label LIMIT 1")
+    suspend fun findByLabel(label: String): Tag?
+
+    @Insert
+    suspend fun insert(tag: Tag): Long
+
+    @Query("UPDATE tags SET label = :label WHERE id = :id")
+    suspend fun rename(id: Long, label: String): Int
+
+    @Query("DELETE FROM tags WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Transaction
+    suspend fun deleteWithAssociations(id: Long) {
+        delete(id)
+    }
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun assignTagToBook(relationship: BookTag): Long
+
+    @Query("DELETE FROM book_tags WHERE bookId = :bookId AND tagId = :tagId")
+    suspend fun unassignTagFromBook(bookId: Long, tagId: Long): Int
+
+    @Query("SELECT tagId FROM book_tags WHERE bookId = :bookId")
+    suspend fun findTagIdsForBook(bookId: Long): List<Long>
+}
+
+@Database(entities = [Book::class, BookTrack::class, Tag::class, BookTag::class], version = 7, exportSchema = false)
 abstract class BookDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
+    abstract fun tagDao(): TagDao
 
     companion object {
         @Volatile private var instance: BookDatabase? = null
@@ -175,6 +253,20 @@ abstract class BookDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE books ADD COLUMN playbackSpeed REAL NOT NULL DEFAULT 1.0")
             }
         }
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, label TEXT NOT NULL)")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_tags_label_unique ON tags (label)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS book_tags (bookId INTEGER NOT NULL, tagId INTEGER NOT NULL, " +
+                        "PRIMARY KEY(bookId, tagId), FOREIGN KEY(bookId) REFERENCES books(id) ON UPDATE NO ACTION " +
+                        "ON DELETE CASCADE, FOREIGN KEY(tagId) REFERENCES tags(id) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_book_tags_tagId ON book_tags (tagId)")
+            }
+        }
 
         fun getInstance(context: Context): BookDatabase =
             instance ?: synchronized(this) {
@@ -182,7 +274,7 @@ abstract class BookDatabase : RoomDatabase() {
                     context.applicationContext,
                     BookDatabase::class.java,
                     "books.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build().also { instance = it }
             }
     }

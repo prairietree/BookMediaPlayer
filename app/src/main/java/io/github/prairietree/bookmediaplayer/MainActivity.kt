@@ -32,9 +32,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
@@ -74,7 +76,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,12 +98,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.compose.ui.res.pluralStringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.prairietree.bookmediaplayer.library.LibraryState
 import io.github.prairietree.bookmediaplayer.library.LibraryViewModel
 import io.github.prairietree.bookmediaplayer.library.Book
-import io.github.prairietree.bookmediaplayer.library.BookSort
 import io.github.prairietree.bookmediaplayer.library.PlaylistChoice
+import io.github.prairietree.bookmediaplayer.library.BookSort
+import io.github.prairietree.bookmediaplayer.library.TagsViewModel
+import io.github.prairietree.bookmediaplayer.library.Tag
+import io.github.prairietree.bookmediaplayer.library.TagWithCount
 import io.github.prairietree.bookmediaplayer.library.displayTitle
 import io.github.prairietree.bookmediaplayer.library.elapsedBookTimeMs
 import io.github.prairietree.bookmediaplayer.library.sortBooks
@@ -137,9 +143,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
-    val state by viewModel.state.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
     val playback: PlaybackViewModel = viewModel()
-    val playbackState by playback.state.collectAsState()
+    val playbackState by playback.state.collectAsStateWithLifecycle()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var detailsBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var bookSort by rememberSaveable { mutableStateOf(BookSort.LAST_PLAYED) }
@@ -249,6 +255,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         when (screen) {
             MenuScreen.ABOUT -> AboutScreen(onBack = { menuScreen = null })
             MenuScreen.HELP -> HelpScreen(onBack = { menuScreen = null })
+            MenuScreen.MANAGE_TAGS -> ManageTagsScreen(onBack = { menuScreen = null })
         }
         return
     }
@@ -264,6 +271,10 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                 onHelp = {
                     coroutineScope.launch { drawerState.close() }
                     menuScreen = MenuScreen.HELP
+                },
+                onManageTags = {
+                    coroutineScope.launch { drawerState.close() }
+                    menuScreen = MenuScreen.MANAGE_TAGS
                 },
             )
         },
@@ -407,10 +418,14 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
 private fun canImport(state: LibraryState): Boolean =
     !state.isImporting && !state.isFindingPlaylists && !state.isLoading && state.libraryError == null
 
-private enum class MenuScreen { ABOUT, HELP }
+private enum class MenuScreen { ABOUT, HELP, MANAGE_TAGS }
 
 @Composable
-private fun AppDrawerContent(onAbout: () -> Unit, onHelp: () -> Unit) {
+private fun AppDrawerContent(
+    onAbout: () -> Unit,
+    onHelp: () -> Unit,
+    onManageTags: () -> Unit,
+) {
     ModalDrawerSheet {
         Text(
             stringResource(R.string.app_name),
@@ -430,6 +445,13 @@ private fun AppDrawerContent(onAbout: () -> Unit, onHelp: () -> Unit) {
             icon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null) },
             selected = false,
             onClick = onHelp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+        NavigationDrawerItem(
+            label = { Text(stringResource(R.string.manage_tags_title)) },
+            icon = { Icon(Icons.Default.AccountTree, contentDescription = null) },
+            selected = false,
+            onClick = onManageTags,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         )
     }
@@ -504,6 +526,180 @@ private fun HelpTopic(title: String, description: String) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(description)
     }
+}
+
+@Composable
+private fun ManageTagsScreen(onBack: () -> Unit) {
+    val tagsViewModel: TagsViewModel = viewModel()
+    val state by tagsViewModel.state.collectAsStateWithLifecycle()
+    var newTagLabel by rememberSaveable { mutableStateOf("") }
+    var tagPendingRename by remember { mutableStateOf<TagWithCount?>(null) }
+    var tagPendingRemoval by remember { mutableStateOf<Tag?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize().padding(24.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.back_to_library),
+                )
+            }
+            Text(
+                stringResource(R.string.manage_tags_title),
+                style = MaterialTheme.typography.headlineMedium,
+            )
+        }
+        state.error?.let { errorRes ->
+            Text(
+                stringResource(errorRes),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        state.successMessage?.let { successRes ->
+            Text(
+                stringResource(successRes),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        ) {
+            OutlinedTextField(
+                value = newTagLabel,
+                onValueChange = { newTagLabel = it },
+                label = { Text(stringResource(R.string.tag_label_hint)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = {
+                    tagsViewModel.clearError()
+                    tagsViewModel.addTag(newTagLabel)
+                    newTagLabel = ""
+                },
+                enabled = newTagLabel.isNotBlank(),
+            ) {
+                Text(stringResource(R.string.add_tag_button))
+            }
+        }
+        if (state.isLoading) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else if (state.tags.isEmpty()) {
+            Text(stringResource(R.string.no_tags_yet))
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(state.tags, key = { it.id }) { tag ->
+                    ListItem(
+                        headlineContent = { Text(tag.label) },
+                        supportingContent = {
+                            Text(
+                                pluralStringResource(R.plurals.tag_count, tag.bookCount, tag.bookCount)
+                            )
+                        },
+                        trailingContent = {
+                            Row {
+                                IconButton(onClick = { tagPendingRename = tag }) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = stringResource(R.string.rename_tag_title),
+                                    )
+                                }
+                                IconButton(onClick = {
+                                    tagPendingRemoval = Tag(id = tag.id, label = tag.label)
+                                }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = stringResource(R.string.delete_tag),
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    tagPendingRename?.let { tag ->
+        RenameTagDialog(
+            tag = tag,
+            error = state.error,
+            onSave = { label ->
+                tagsViewModel.clearError()
+                tagsViewModel.renameTag(tag.id, label)
+                tagPendingRename = null
+            },
+            onDismiss = {
+                tagsViewModel.clearError()
+                tagPendingRename = null
+            },
+        )
+    }
+
+    tagPendingRemoval?.let { tag ->
+        AlertDialog(
+            onDismissRequest = { tagPendingRemoval = null },
+            title = { Text(stringResource(R.string.delete_tag_confirm_title)) },
+            text = { Text(stringResource(R.string.delete_tag_confirm_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    tagsViewModel.removeTag(tag.id)
+                    tagPendingRemoval = null
+                }) { Text(stringResource(R.string.delete_tag)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { tagPendingRemoval = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RenameTagDialog(
+    tag: TagWithCount,
+    error: Int?,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var label by rememberSaveable(tag.id) { mutableStateOf(tag.label) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.rename_tag_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text(stringResource(R.string.tag_label_hint)) },
+                    singleLine = true,
+                    isError = label.isBlank(),
+                    supportingText = if (label.isBlank()) {
+                        { Text(stringResource(R.string.invalid_tag_label)) }
+                    } else {
+                        null
+                    },
+                )
+                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(label) }, enabled = label.isNotBlank()) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 @Composable

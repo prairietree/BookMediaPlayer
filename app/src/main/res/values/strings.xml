@@ -89,5 +89,13 @@
     <string name="delete_tag_confirm_message">All books assigned to this tag will still be in your library, but the tag assignment will be removed.</string>
     <string name="tag_already_exists">A tag with that label already exists</string>
     <string name="invalid_tag_label">Enter a label for the tag</string>
-.  <string name="tag_added_successfully">Tag added successfully</string>
+    <string name="tag_added_successfully">Tag added successfully</string>
+    <string name="tag_not_found">That tag no longer exists</string>
+    <string name="rename_tag_title">Rename Tag</string>
+    <string name="delete_tag">Delete tag</string>
+    <plurals name="tag_count">
+        <item quantity="one">%1$d book</item>
+        <item quantity="other">%1$d books</item>
+    </plurals>
+    <string name="no_tags_yet">No tags yet. Add one to get started.</string>
 </resources>

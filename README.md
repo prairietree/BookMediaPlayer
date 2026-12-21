@@ -71,13 +71,14 @@ BookMediaPlayer now supports tagging books with short text labels. A book can ha
 - Renaming a tag preserves its associations with books
 - Deleting a tag removes its associations without deleting books from the library
 - Existing books start with no tags
-- Book-tag relationships are stored in the database and automatically managed by the app
+- Book-tag relationships are stored in `book_tags` and automatically managed by the app
+- Book-tagging UI is not available yet, so newly created tags currently have zero assigned books
 
 ### Implementation Details
 
 **Database Changes:**
 - Added `tags` table with columns for ID and label (unique)
-- Added `book_tag` junction table to associate books with tags
+- Added `book_tags` junction table to associate books with tags
 - Implemented non-destructive migration from version 6 to 7
 - Preserve existing books, tracks, and playback data during upgrade
 - Existing books start with no tags
@@ -87,13 +88,3 @@ BookMediaPlayer now supports tagging books with short text labels. A book can ha
 - Prevent duplicate relationships using database constraints
 - Data access methods for managing tags and associations
 
-## Book Tags
-
-BookMediaPlayer now supports tagging books with short text labels. A book can have zero or more tags, and a tag can belong to multiple books.
-
-- Add, rename, and remove tags through the "Manage Tags" option in the navigation drawer
-- Tags are persistent across app restarts
-- Renaming a tag preserves its associations with books
-- Deleting a tag removes its associations without deleting books from the library
-- Existing books start with no tags
-- Book-tag relationships are stored in the database and automatically managed by the app
