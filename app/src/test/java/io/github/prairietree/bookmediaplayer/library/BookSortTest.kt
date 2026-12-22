@@ -1,6 +1,8 @@
 package io.github.prairietree.bookmediaplayer.library
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BookSortTest {
@@ -31,5 +33,41 @@ class BookSortTest {
         val renamed = books[0].copy(customTitle = "AAA_book.mp3")
         assertEquals("AAA_book.mp3", renamed.displayTitle())
         assertEquals(1L, sortBooks(books.drop(1) + renamed, BookSort.TITLE).first().id)
+    }
+
+    @Test
+    fun emptyOrWhitespaceSearchMatchesEveryBook() {
+        val tags = mapOf(1L to listOf("favorite"))
+        books.forEach { book ->
+            assertTrue(matchesLibrarySearch(book, tags, ""))
+            assertTrue(matchesLibrarySearch(book, emptyMap(), "   "))
+        }
+    }
+
+    @Test
+    fun searchMatchesDisplayedTitleCaseInsensitively() {
+        val alpha = books[1]
+        assertTrue(matchesLibrarySearch(alpha, emptyMap(), "ALP"))
+        assertFalse(matchesLibrarySearch(alpha, emptyMap(), "sci"))
+    }
+
+    @Test
+    fun searchMatchesPartialTagLabelCaseInsensitively() {
+        val alpha = books[1]
+        val tags = mapOf(2L to listOf("Sci-Fi Classics"))
+        assertTrue(matchesLibrarySearch(alpha, tags, "sci-fi"))
+        assertFalse(matchesLibrarySearch(alpha, emptyMap(), "classy"))
+    }
+
+    @Test
+    fun searchExcludesBookWithNoMatchingTitleOrTag() {
+        val beta = books[2]
+        assertFalse(matchesLibrarySearch(beta, emptyMap(), "gamma"))
+    }
+
+    @Test
+    fun bookWithoutTagsStillSupportsTitleSearch() {
+        val zebra = books[0]
+        assertTrue(matchesLibrarySearch(zebra, emptyMap(), "ebra"))
     }
 }

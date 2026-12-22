@@ -92,6 +92,11 @@ data class TagWithCount(
     val bookCount: Int,
 )
 
+data class BookTagLabel(
+    val bookId: Long,
+    val label: String,
+)
+
 @Dao
 interface BookDao {
     @Query("SELECT * FROM books ORDER BY lastPlayedAt DESC, createdAt DESC, id DESC")
@@ -259,6 +264,12 @@ interface TagDao {
 
     @Query("SELECT tagId FROM book_tags WHERE bookId = :bookId")
     suspend fun findTagIdsForBook(bookId: Long): List<Long>
+
+    @Query(
+        "SELECT book_tags.bookId AS bookId, tags.label AS label " +
+            "FROM book_tags INNER JOIN tags ON tags.id = book_tags.tagId",
+    )
+    fun observeBookTagLabels(): Flow<List<BookTagLabel>>
 }
 
 @Database(entities = [Book::class, BookTrack::class, Tag::class, BookTag::class], version = 7, exportSchema = false)

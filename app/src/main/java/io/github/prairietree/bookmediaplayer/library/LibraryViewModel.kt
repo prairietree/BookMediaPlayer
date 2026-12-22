@@ -32,6 +32,7 @@ data class LibraryState(
     val isBulkPreviewVisible: Boolean = false,
     val useBulkFolderTags: Boolean = false,
     val bulkSharedTag: String = "",
+    val bookTags: Map<Long, List<String>> = emptyMap(),
     @StringRes val error: Int? = null,
     @StringRes val libraryError: Int? = null,
 )
@@ -57,6 +58,22 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     _state.update { it.copy(books = books, isLoading = false) }
                     books.filter { (it.durationMs == null || it.durationMs <= 0) && attemptedDurationBookIds.add(it.id) }
                         .forEach { durationBackfill.send(it.id) }
+                }
+        }
+        viewModelScope.launch {
+            tagDao.observeBookTagLabels()
+                .catch { error ->
+                    if (error !is SQLiteException) throw error
+                    Log.e(TAG, "Failed to load book tags", error)
+                    emit(emptyList())
+                }
+                .collect { rows ->
+                    val grouped = rows
+                        .map { it.bookId to it.label.trim() }
+                        .filter { (_, label) -> label.isNotEmpty() }
+                        .groupBy({ it.first }, { it.second })
+                        .mapValues { (_, labels) -> labels.distinctBy { it.lowercase() } }
+                    _state.update { it.copy(bookTags = grouped) }
                 }
         }
         viewModelScope.launch(Dispatchers.IO) {

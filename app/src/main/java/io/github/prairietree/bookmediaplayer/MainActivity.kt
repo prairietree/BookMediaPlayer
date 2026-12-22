@@ -112,6 +112,7 @@ import io.github.prairietree.bookmediaplayer.library.BookSort
 import io.github.prairietree.bookmediaplayer.library.TagsViewModel
 import io.github.prairietree.bookmediaplayer.library.Tag
 import io.github.prairietree.bookmediaplayer.library.TagWithCount
+import io.github.prairietree.bookmediaplayer.library.matchesLibrarySearch
 import io.github.prairietree.bookmediaplayer.library.displayTitle
 import io.github.prairietree.bookmediaplayer.library.elapsedBookTimeMs
 import io.github.prairietree.bookmediaplayer.library.sortBooks
@@ -312,7 +313,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         }
         val remainingBooks = sortedBooks
             .filterNot { it.id == activeBook?.id }
-            .filter { it.displayTitle().contains(searchQuery.trim(), ignoreCase = true) }
+            .filter { matchesLibrarySearch(it, state.bookTags, searchQuery) }
         Scaffold(
             floatingActionButton = {
                 AddBookFab(

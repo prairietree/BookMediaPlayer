@@ -332,6 +332,33 @@ class BookDatabaseTest {
     }
 
     @Test
+    fun observeBookTagLabelsReturnsPairsAndReflectsAssignmentChanges() = runBlocking {
+        val tagDao = database.tagDao()
+        val bookDao = database.bookDao()
+        val tagged = bookDao.insert(Book(sourceUri = "content://audio/1", title = "Tagged", createdAt = 1))
+        val untagged = bookDao.insert(Book(sourceUri = "content://audio/2", title = "Plain", createdAt = 2))
+        val alpha = tagDao.insert(Tag(label = "alpha"))
+        val beta = tagDao.insert(Tag(label = "beta"))
+
+        assertEquals(emptyList<BookTagLabel>(), tagDao.observeBookTagLabels().first())
+
+        tagDao.assignTagToBook(BookTag(tagged, alpha))
+        tagDao.assignTagToBook(BookTag(tagged, beta))
+        assertEquals(
+            listOf(BookTagLabel(tagged, "alpha"), BookTagLabel(tagged, "beta")),
+            tagDao.observeBookTagLabels().first().sortedBy { it.label },
+        )
+
+        assertEquals(1, tagDao.unassignTagFromBook(tagged, alpha))
+        assertEquals(listOf(BookTagLabel(tagged, "beta")), tagDao.observeBookTagLabels().first().filter { it.bookId == tagged })
+
+        tagDao.deleteWithAssociations(beta)
+        assertEquals(emptyList<BookTagLabel>(), tagDao.observeBookTagLabels())
+        assertEquals("Tagged", bookDao.findById(tagged)?.title)
+        assertEquals("Plain", bookDao.findById(untagged)?.title)
+    }
+
+    @Test
     fun unassigningTagRemovesOnlyTheSingleAssociation() = runBlocking {
         val tagDao = database.tagDao()
         val bookDao = database.bookDao()

@@ -33,3 +33,14 @@ internal fun displayTitle(raw: String): String {
 }
 
 internal fun Book.displayTitle(): String = customTitle ?: displayTitle(title)
+
+internal fun matchesLibrarySearch(
+    book: Book,
+    tagsByBookId: Map<Long, List<String>>,
+    query: String,
+): Boolean {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return true
+    if (book.displayTitle().contains(trimmed, ignoreCase = true)) return true
+    return tagsByBookId[book.id].orEmpty().any { it.contains(trimmed, ignoreCase = true) }
+}

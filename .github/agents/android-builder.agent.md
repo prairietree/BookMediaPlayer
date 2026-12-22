@@ -30,13 +30,30 @@ Follow all architecture and coding rules in `AGENTS.md`.
 ## Loop Prevention
 - Before each command or script, state its purpose and expected result.
   For edits, confirm it actually writes.
-- If the same action produces the same result twice without progress,
-  stop. Inspect the error and current file state; change approach or
-  ask the user for guidance. Do not retry unchanged scripts blindly.
-- Read a file after editing it; do not run edits and verification reads
-  on the same file in parallel.
-- Re-run tests or builds when code changes justify it. Preserve exit
-  status and report failures; do not claim success from stale results.
-- Track multi-step work in the existing task log or checklist. Update
-  completed steps rather than repeating them.
-- Update the task log before offering a handoff, not in parallel.
+- **Per-tool retry cap (2 strikes):** Never attempt the same edit or
+  script more than twice with the same tool. Do not relabel retries
+  ("retry 2", "retry 3"). On the second identical failure, switch
+  approach — do not re-run unchanged commands.
+- **Tool escalation ladder:** After two failed attempts with one tool,
+  escalate: `edit` (surgical) → full-file rewrite (`create`) → shell
+  script. If a write exits 0 but verification shows the file unchanged
+  or still defective, the *content* you generated is wrong, not the
+  tool — fix the content; re-running the same script is forbidden.
+- **Verbatim `old_str`:** Never reconstruct `old_str` for the edit tool
+  from memory. Re-read the exact lines immediately before every edit
+  and copy them verbatim.
+- **Compiler as arbiter:** For Kotlin edits, treat
+  `./gradlew compileDebugKotlin` (or `compileDebugUnitTestKotlin`) as
+  the pass/fail check instead of visually inspecting output — the
+  compiler catches identifier typos deterministically.
+- **Log-and-continue, don't stall:** If every tool in the ladder fails
+  for an item, do not stop and ask the user. Instead:
+  1. Record it under `## Known Issues` in the task log (what was
+     attempted, the exact failure, what remains).
+  2. Mark the item's todo `blocked` (or `pending`) — never `done`.
+  3. Continue with independent tasks; anything depending on the failed
+     item stays blocked.
+  4. The final summary and handoff must explicitly list incomplete
+     items; claiming success is forbidden.
+  Ask the user only when all remaining work is blocked or the failure
+  is ambiguous enough that continuing risks compounding it.
