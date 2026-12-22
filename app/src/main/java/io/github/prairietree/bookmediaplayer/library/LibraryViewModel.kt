@@ -271,6 +271,30 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun assignTagToBook(bookId: Long, tagId: Long) {
+        _state.update { it.copy(error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { tagDao.assignTagToBook(BookTag(bookId = bookId, tagId = tagId)) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to assign tag to book", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            }
+        }
+    }
+
+    fun unassignTagFromBook(bookId: Long, tagId: Long) {
+        _state.update { it.copy(error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { tagDao.unassignTagFromBook(bookId, tagId) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to unassign tag from book", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            }
+        }
+    }
+
     fun renameBook(id: Long, title: String, onSaved: () -> Unit) {
         if (_state.value.isSavingTitle) return
         val trimmedTitle = title.trim()

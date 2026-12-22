@@ -113,4 +113,9 @@
         <item quantity="other">%1$d books</item>
     </plurals>
     <string name="no_tags_yet">No tags yet. Add one to get started.</string>
+    <string name="book_tags_title">Tags</string>
+    <string name="add_tag_to_book">Add tag</string>
+    <string name="remove_tag_assignment">Remove %1$s from this book</string>
+    <string name="no_tags_assigned">No tags assigned</string>
+    <string name="no_tags_exist_hint">No tags exist yet. Create tags from the menu.</string>
 </resources>

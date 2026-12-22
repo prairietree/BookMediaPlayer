@@ -30,7 +30,9 @@ import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.prairietree.bookmediaplayer.library.Book
 import io.github.prairietree.bookmediaplayer.library.BookDatabase
+import io.github.prairietree.bookmediaplayer.library.BookTag
 import io.github.prairietree.bookmediaplayer.library.BookTrack
+import io.github.prairietree.bookmediaplayer.library.Tag
 import io.github.prairietree.bookmediaplayer.playback.PlaybackService
 import java.io.File
 import java.nio.ByteBuffer
@@ -266,6 +268,76 @@ class BookDetailsTest {
             compose.runOnIdle { controller.pause(); controller.release() }
             context.stopService(Intent(context, PlaybackService::class.java))
             runBlocking { ids.forEach { dao.delete(it) } }
+            audio.delete()
+        }
+    }
+
+    @Test
+    fun detailsTagsSectionAssignsAndUnassignsExistingTags() {
+        val context = compose.activity
+        val database = BookDatabase.getInstance(context)
+        val bookDao = database.bookDao()
+        val tagDao = database.tagDao()
+        val audio = File.createTempFile("details-tags-test-", ".wav", context.cacheDir)
+        val dataSize = 60 * 8_000 * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray(Charsets.US_ASCII))
+            .putInt(36 + dataSize)
+            .put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+            .putInt(16).putShort(1).putShort(1).putInt(8_000)
+            .putInt(16_000).putShort(2).putShort(16)
+            .put("data".toByteArray(Charsets.US_ASCII)).putInt(dataSize)
+        audio.outputStream().use { it.write(header.array()); it.write(ByteArray(dataSize)) }
+        // Unique labels avoid colliding with the unique index on tags.label.
+        val suffix = System.nanoTime()
+        val fictionLabel = "DetailsTest Fiction $suffix"
+        val classicsLabel = "DetailsTest Classics $suffix"
+        var bookId = 0L
+        var fictionId = 0L
+        var classicsId = 0L
+        try {
+            bookId = runBlocking {
+                val book = bookDao.insert(
+                    Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Tags Test", createdAt = 1, lastPlayedAt = Long.MAX_VALUE),
+                )
+                fictionId = tagDao.insert(Tag(label = fictionLabel))
+                classicsId = tagDao.insert(Tag(label = classicsLabel))
+                tagDao.assignTagToBook(BookTag(book, fictionId))
+                book
+            }
+            compose.onNode(
+                hasClickAction() and hasAnyDescendant(hasText("Details Tags Test")) and
+                    hasAnyDescendant(hasContentDescription("Book details")),
+                useUnmergedTree = true,
+            ).performClick()
+            compose.onNodeWithText("Tags").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(fictionLabel).performScrollTo().assertIsDisplayed()
+            compose.onNode(hasContentDescription("Remove $fictionLabel from this book")).performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("No tags assigned")).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(emptyList<Long>(), runBlocking { tagDao.findTagIdsForBook(bookId) })
+            compose.onNodeWithText("Add tag").performScrollTo().performClick()
+            compose.onNodeWithText(classicsLabel).performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasContentDescription("Remove $classicsLabel from this book"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(listOf(classicsId), runBlocking { tagDao.findTagIdsForBook(bookId) })
+            compose.onNode(hasContentDescription("Remove $classicsLabel from this book")).performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("No tags assigned")).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(emptyList<Long>(), runBlocking { tagDao.findTagIdsForBook(bookId) })
+        } finally {
+            runBlocking {
+                if (bookId != 0L) {
+                    tagDao.findTagIdsForBook(bookId).forEach { tagId -> tagDao.unassignTagFromBook(bookId, tagId) }
+                    bookDao.delete(bookId)
+                }
+                if (fictionId != 0L) tagDao.delete(fictionId)
+                if (classicsId != 0L) tagDao.delete(classicsId)
+            }
             audio.delete()
         }
     }

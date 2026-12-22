@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,6 +65,8 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
@@ -79,6 +84,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,6 +92,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -150,6 +157,8 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val playback: PlaybackViewModel = viewModel()
     val playbackState by playback.state.collectAsStateWithLifecycle()
+    val tagsViewModel: TagsViewModel = viewModel()
+    val tagsState by tagsViewModel.state.collectAsStateWithLifecycle()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var detailsBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var bookSort by rememberSaveable { mutableStateOf(BookSort.LAST_PLAYED) }
@@ -158,6 +167,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     val listState = rememberLazyListState()
     var bookPendingRemoval by remember { mutableStateOf<Book?>(null) }
     var menuScreen by rememberSaveable { mutableStateOf<MenuScreen?>(null) }
+    var pendingManageTags by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val coroutineScope = rememberCoroutineScope()
     BackHandler(enabled = drawerState.isOpen) {
@@ -257,6 +267,15 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
             actionError = state.error,
             isSavingTitle = state.isSavingTitle,
             playbackState = playbackState,
+            tags = tagsState.tags,
+            tagsLoading = tagsState.isLoading,
+            assignedLabels = state.bookTags[id].orEmpty(),
+            onAssignTag = { tagId -> viewModel.assignTagToBook(id, tagId) },
+            onUnassignTag = { tagId -> viewModel.unassignTagFromBook(id, tagId) },
+            onManageTags = {
+                detailsBookId = null
+                pendingManageTags = true
+            },
             onBack = { detailsBookId = null },
             onEditTitle = viewModel::clearError,
             onSaveTitle = { title, onSaved -> viewModel.renameBook(id, title, onSaved) },
@@ -277,6 +296,10 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         return
     }
 
+    if (pendingManageTags) {
+        pendingManageTags = false
+        menuScreen = MenuScreen.MANAGE_TAGS
+    }
     menuScreen?.let { screen ->
         when (screen) {
             MenuScreen.ABOUT -> AboutScreen(onBack = { menuScreen = null })
@@ -1156,6 +1179,12 @@ private fun BookDetailsScreen(
     actionError: Int?,
     isSavingTitle: Boolean,
     playbackState: PlaybackState,
+    tags: List<TagWithCount>,
+    tagsLoading: Boolean,
+    assignedLabels: List<String>,
+    onAssignTag: (Long) -> Unit,
+    onUnassignTag: (Long) -> Unit,
+    onManageTags: () -> Unit,
     onBack: () -> Unit,
     onEditTitle: () -> Unit,
     onSaveTitle: (String, () -> Unit) -> Unit,
@@ -1231,8 +1260,140 @@ private fun BookDetailsScreen(
                             book.durationMs?.let(::formatTime) ?: stringResource(R.string.unknown_duration),
                         ),
                     )
+                    BookTagsSection(
+                        tags = tags,
+                        tagsLoading = tagsLoading,
+                        assignedLabels = assignedLabels,
+                        onAssignTag = onAssignTag,
+                        onUnassignTag = onUnassignTag,
+                        onManageTags = onManageTags,
+                    )
                     TextButton(onClick = onResetProgress) { Text(stringResource(R.string.reset_progress)) }
                     TextButton(onClick = onRequestRemove) { Text(stringResource(R.string.remove_book)) }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BookTagsSection(
+    tags: List<TagWithCount>,
+    tagsLoading: Boolean,
+    assignedLabels: List<String>,
+    onAssignTag: (Long) -> Unit,
+    onUnassignTag: (Long) -> Unit,
+    onManageTags: () -> Unit,
+) {
+    // Exact, case-sensitive matching to align with the unique index on tags.label.
+    val assignedSet = assignedLabels.toHashSet()
+    val assignedTags = remember(tags, assignedLabels) { tags.filter { it.label in assignedSet } }
+    val availableTags = remember(tags, assignedSet) { tags.filterNot { it.label in assignedSet } }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.book_tags_title), style = MaterialTheme.typography.titleMedium)
+        if (tagsLoading) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else {
+            if (assignedTags.isEmpty() && assignedLabels.isEmpty()) {
+                Text(stringResource(R.string.no_tags_assigned))
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    assignedTags.forEach { tag ->
+                        key(tag.id) {
+                            InputChip(
+                                selected = false,
+                                onClick = { },
+                                border = null,
+                                label = { Text(tag.label)},
+                                colors = InputChipDefaults.inputChipColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    trailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = stringResource(
+                                            R.string.remove_tag_assignment,
+                                            tag.label,
+                                        ),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { onUnassignTag(tag.id) }
+                                            .padding(4.dp),
+                                    )
+                                },
+                                modifier = Modifier.testTag("book-tag-chip-${tag.id}"),
+                            )
+                        }
+                    }
+                    // Fallback: if the tag list failed to load, still show assigned labels as removable chips.
+                    if (assignedTags.isEmpty()) {
+                        assignedLabels.forEach { label ->
+                            key(label) {
+                                InputChip(
+                                    selected = false,
+                                    onClick = { },
+                                    border = null,
+                                    label = { Text(label)},
+                                    colors = InputChipDefaults.inputChipColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        trailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    ),
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.manage_tags_title),
+                                            modifier = Modifier.padding(4.dp),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Box {
+                TextButton(
+                    onClick = { menuExpanded = menuExpanded.not() },
+                    enabled = availableTags.isNotEmpty() || tags.isEmpty(),
+                ) {
+                    Text(stringResource(R.string.add_tag_to_book))
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    if (availableTags.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.no_tags_exist_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.manage_tags_title)) },
+                            onClick = {
+                                menuExpanded = false
+                                onManageTags()
+                            },
+                        )
+                    }
+                    availableTags.forEach { tag ->
+                        DropdownMenuItem(
+                            text = { Text(tag.label) },
+                            onClick = {
+                                menuExpanded = false
+                                onAssignTag(tag.id)
+                            },
+                        )
+                    }
                 }
             }
         }

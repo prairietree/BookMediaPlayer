@@ -26,6 +26,8 @@ Follow all architecture and coding rules in `AGENTS.md`.
    - `message`: "Implementation compiled and progress logged. Ready for code review?"
    - Choice: `label`: "Run Code Review", `agent`: "Android Reviewer", `prompt`: "Review the changes documented in `.agent-tasks/<kebab-case-task>-progress.md` and append your audit."
 7. **Scope Control:** Keep changes focused on the requested task without unrelated rewrites.
+8. **Keep edits small:** When editing large files, only pass the exact 5–10 changed lines (plus 2–3 lines of unique surrounding context for matching) to the edit tool. Never rewrite whole functions or large blocks. If making multiple changes in one file, issue separate small tool calls rather than one giant edit.
+
 
 ## Loop Prevention
 - Before each command or script, state its purpose and expected result.
