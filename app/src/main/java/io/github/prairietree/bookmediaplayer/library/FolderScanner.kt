@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import java.io.IOException
-import java.util.Locale
 
 internal data class FolderContents(val title: String, val tracks: List<BookTrack>)
 
@@ -51,6 +50,3 @@ internal fun scanFolder(resolver: ContentResolver, treeUri: Uri): FolderContents
     )
 }
 
-private fun isAudioName(name: String): Boolean =
-    name.substringAfterLast('.', "").lowercase(Locale.ROOT) in
-        setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "flac", "wav")

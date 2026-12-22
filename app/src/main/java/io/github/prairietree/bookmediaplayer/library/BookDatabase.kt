@@ -110,6 +110,52 @@ interface BookDao {
         return id
     }
 
+    @Query("SELECT sourceUri FROM books")
+    suspend fun findAllSourceUris(): List<String>
+
+    @Query("SELECT uri FROM book_tracks")
+    suspend fun findAllTrackUris(): List<String>
+
+    @Transaction
+    suspend fun insertBulkImports(
+        candidates: List<BulkImportCandidate>,
+        useFolderTags: Boolean,
+        sharedTag: String?,
+        findTagByLabel: suspend (String) -> Tag?,
+        insertTag: suspend (Tag) -> Long,
+        assignTag: suspend (BookTag) -> Unit,
+    ) {
+        val createdAt = System.currentTimeMillis()
+        val sharedLabel = sharedTag?.trim()?.takeIf { it.isNotEmpty() }
+        val sharedTagId = sharedLabel?.let { label ->
+            findTagByLabel(label)?.id ?: insertTag(Tag(label = label))
+        }
+        for ((index, candidate) in candidates.withIndex()) {
+            val bookId = insertBookWithTracks(
+                Book(
+                    sourceUri = candidate.sourceUri,
+                    title = candidate.title,
+                    createdAt = createdAt + index,
+                    sourceType = candidate.sourceType,
+                    durationMs = totalDurationMs(candidate.tracks.map { it.durationMs }),
+                ),
+                candidate.tracks,
+            )
+            val assigned = mutableSetOf<String>()
+            if (sharedTagId != null) {
+                assigned += sharedLabel!!.lowercase()
+                assignTag(BookTag(bookId = bookId, tagId = sharedTagId))
+            }
+            if (!useFolderTags) continue
+            for (rawLabel in candidate.tags) {
+                val label = rawLabel.trim()
+                if (label.isEmpty() || !assigned.add(label.lowercase())) continue
+                val tagId = findTagByLabel(label)?.id ?: insertTag(Tag(label = label))
+                assignTag(BookTag(bookId = bookId, tagId = tagId))
+            }
+        }
+    }
+
     @Query("SELECT * FROM books WHERE id = :id")
     suspend fun findById(id: Long): Book?
 
@@ -187,6 +233,9 @@ interface TagDao {
 
     @Query("SELECT * FROM tags WHERE label = :label LIMIT 1")
     suspend fun findByLabel(label: String): Tag?
+
+    @Query("SELECT * FROM tags WHERE label = :label COLLATE NOCASE ORDER BY id LIMIT 1")
+    suspend fun findByLabelIgnoreCase(label: String): Tag?
 
     @Insert
     suspend fun insert(tag: Tag): Long

@@ -10,7 +10,7 @@
     <string name="about_github_link">View source on GitHub</string>
     <string name="about_github_url" translatable="false">https://github.com/prairietree/BookMediaPlayer</string>
     <string name="help_title">Help</string>
-    <string name="help_intro">Use the + button on the Library screen to add a book. There are three ways to add one:</string>
+    <string name="help_intro">Use the + button on the Library screen. There are four ways to add a book:</string>
     <string name="help_add_audio_file_description">Choose a single audio file (for example, an MP3 or M4B) and it is added to your library as its own book. Use this when the whole audiobook, lecture, or podcast episode is already one file.</string>
     <string name="help_add_audio_folder_description">Choose a folder, and every audio file directly inside it is combined into one book, played in natural filename order (so track 2 plays before track 10). Files in subfolders are not included. Use this when a book is split across multiple audio files, such as one file per chapter.</string>
     <string name="help_add_m3u_playlist_description">Choose a folder containing an M3U or M3U8 playlist file, then pick the playlist to import the tracks it lists, in the order the playlist specifies. The playlist must use relative paths to files inside that same folder; playlists with absolute paths cannot be matched to the folder you selected.</string>
@@ -24,6 +24,21 @@
     <string name="add_audio_folder_description">Import a folder of audio files as one book, played in filename order.</string>
     <string name="add_m3u_playlist">Add M3U playlist</string>
     <string name="add_m3u_playlist_description">Import the tracks listed in an M3U or M3U8 playlist file.</string>
+    <string name="bulk_import_folders">Bulk import folders</string>
+    <string name="bulk_import_folders_description">Scan a folder tree and preview every book it contains before importing.</string>
+    <string name="bulk_import_preview_title">Review books to import</string>
+    <plurals name="bulk_import_track_count">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
+    <string name="bulk_import_candidate_folder">%1$s · Folder</string>
+    <string name="bulk_import_candidate_playlist">%1$s · Playlist</string>
+    <string name="bulk_import_use_folder_tags">Use folder names as tags</string>
+    <string name="bulk_import_shared_tag_label">Tag to add to all imported books (optional)</string>
+    <string name="bulk_import_continue">Import %1$d books</string>
+    <string name="no_bulk_imports_error">No new books were found in that folder. Folders and playlists that are empty or already imported are skipped.</string>
+    <string name="help_bulk_import_title">Bulk import folders</string>
+    <string name="help_bulk_import_description">Choose a folder and the app scans it recursively. Only leaf folders (folders with no subfolders) become books: a leaf folder with M3U/M3U8 playlists becomes one book per valid playlist, and a leaf folder without playlists becomes one book from its audio files in natural filename order. Media files directly inside folders that have subfolders are ignored. Folders and playlists that are empty, already imported, or share tracks with books already in your library are skipped. Nothing is written until you confirm the preview list, and you can optionally tag each imported book with its folder path names.</string>
     <string name="add_book_fab_description">Add a book</string>
     <string name="library_add_book_hint">Tap the + button in the bottom-right corner to add a book.</string>
     <string name="book_details_description">Book details</string>

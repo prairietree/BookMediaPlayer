@@ -27,12 +27,19 @@ data class LibraryState(
     val isFindingPlaylists: Boolean = false,
     val isSavingTitle: Boolean = false,
     val showPlaylistPicker: Boolean = false,
+    val bulkCandidates: List<BulkImportCandidate> = emptyList(),
+    val isFindingBulkImports: Boolean = false,
+    val isBulkPreviewVisible: Boolean = false,
+    val useBulkFolderTags: Boolean = false,
+    val bulkSharedTag: String = "",
     @StringRes val error: Int? = null,
     @StringRes val libraryError: Int? = null,
 )
 
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
-    private val dao = BookDatabase.getInstance(application).bookDao()
+    private val database = BookDatabase.getInstance(application)
+    private val dao = database.bookDao()
+    private val tagDao = database.tagDao()
     private val _state = MutableStateFlow(LibraryState())
     private val durationBackfill = Channel<Long>(Channel.UNLIMITED)
     private val attemptedDurationBookIds = mutableSetOf<Long>()
@@ -109,6 +116,117 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissPlaylistPicker() {
         _state.update { it.copy(playlists = emptyList(), showPlaylistPicker = false) }
+    }
+
+    fun findBulkImports(uri: Uri, flags: Int) {
+        val current = _state.value
+        if (current.isImporting || current.isFindingPlaylists || current.isFindingBulkImports) return
+        _state.update {
+            it.copy(
+                bulkCandidates = emptyList(),
+                isFindingBulkImports = true,
+                isBulkPreviewVisible = false,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val candidates = withContext(Dispatchers.IO) {
+                    persistReadPermission(uri, flags)
+                    val resolver = getApplication<Application>().contentResolver
+                    val discovered = discoverBulkImports(resolver, uri)
+                    filterImportedBulkCandidates(
+                        discovered,
+                        dao.findAllSourceUris().toSet(),
+                        dao.findAllTrackUris().toSet(),
+                    )
+                }
+                if (candidates.isEmpty()) {
+                    _state.update { it.copy(error = R.string.no_bulk_imports_error) }
+                } else {
+                    _state.update { it.copy(bulkCandidates = candidates, isBulkPreviewVisible = true) }
+                }
+            } catch (error: SecurityException) {
+                Log.e(TAG, "Failed to persist bulk folder access", error)
+                _state.update { it.copy(error = R.string.import_permission_error) }
+            } catch (error: IOException) {
+                Log.e(TAG, "Failed to scan folder for bulk import", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: IllegalArgumentException) {
+                Log.e(TAG, "Invalid bulk folder or provider metadata", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to read library for bulk import", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } finally {
+                _state.update { it.copy(isFindingBulkImports = false) }
+            }
+        }
+    }
+
+    fun setUseBulkFolderTags(enabled: Boolean) {
+        _state.update { it.copy(useBulkFolderTags = enabled) }
+    }
+
+    fun setBulkSharedTag(tag: String) {
+        _state.update { it.copy(bulkSharedTag = tag) }
+    }
+
+    fun dismissBulkPreview() {
+        _state.update {
+            it.copy(
+                bulkCandidates = emptyList(),
+                isBulkPreviewVisible = false,
+                bulkSharedTag = "",
+                useBulkFolderTags = false,
+            )
+        }
+    }
+
+    fun importBulkCandidates() {
+        val current = _state.value
+        if (current.isImporting || current.bulkCandidates.isEmpty()) return
+        _state.update { it.copy(isImporting = true, isBulkPreviewVisible = false, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val filtered = filterImportedBulkCandidates(
+                        current.bulkCandidates,
+                        dao.findAllSourceUris().toSet(),
+                        dao.findAllTrackUris().toSet(),
+                    )
+                    dao.insertBulkImports(
+                        candidates = filtered,
+                        useFolderTags = current.useBulkFolderTags,
+                        sharedTag = current.bulkSharedTag,
+                        findTagByLabel = tagDao::findByLabelIgnoreCase,
+                        insertTag = { tag -> tagDao.insert(tag) },
+                        assignTag = { relationship -> tagDao.assignTagToBook(relationship) },
+                    )
+                }
+            } catch (error: SecurityException) {
+                Log.e(TAG, "Bulk import access was revoked", error)
+                _state.update { it.copy(error = R.string.import_permission_error) }
+            } catch (error: IOException) {
+                Log.e(TAG, "Failed to read documents during bulk import", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: IllegalArgumentException) {
+                Log.e(TAG, "Invalid document or provider metadata during bulk import", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to save bulk imports", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } finally {
+                _state.update {
+                    it.copy(
+                        isImporting = false,
+                        bulkCandidates = emptyList(),
+                        bulkSharedTag = "",
+                        useBulkFolderTags = false,
+                    )
+                }
+            }
+        }
     }
 
     fun removeBook(id: Long, onRemoved: () -> Unit) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -103,6 +105,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.prairietree.bookmediaplayer.library.LibraryState
 import io.github.prairietree.bookmediaplayer.library.LibraryViewModel
+import io.github.prairietree.bookmediaplayer.library.BulkImportCandidate
 import io.github.prairietree.bookmediaplayer.library.Book
 import io.github.prairietree.bookmediaplayer.library.PlaylistChoice
 import io.github.prairietree.bookmediaplayer.library.BookSort
@@ -190,12 +193,34 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
             else viewModel.findPlaylists(uri, result.data?.flags ?: 0)
         }
     }
+    val bulkFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri == null) viewModel.reportPickerError()
+            else viewModel.findBulkImports(uri, result.data?.flags ?: 0)
+        }
+    }
 
     if (state.showPlaylistPicker) {
         PlaylistPickerDialog(
             playlists = state.playlists,
             onSelect = viewModel::importPlaylist,
             onDismiss = viewModel::dismissPlaylistPicker,
+        )
+    }
+
+    if (state.isBulkPreviewVisible) {
+        BulkImportPreviewDialog(
+            candidates = state.bulkCandidates,
+            useFolderTags = state.useBulkFolderTags,
+            sharedTag = state.bulkSharedTag,
+            isImporting = state.isImporting,
+            onToggleFolderTags = viewModel::setUseBulkFolderTags,
+            onSharedTagChange = viewModel::setBulkSharedTag,
+            onImport = viewModel::importBulkCandidates,
+            onDismiss = viewModel::dismissBulkPreview,
         )
     }
 
@@ -312,6 +337,12 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
                         )
                     },
+                    onAddBulkFolder = {
+                        bulkFolderPicker.launch(
+                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                        )
+                    },
                 )
             },
             bottomBar = {
@@ -378,7 +409,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                         listState.requestScrollToItem(0)
                     }
                 })
-                if (state.isImporting || state.isFindingPlaylists) Text(stringResource(R.string.importing))
+                if (state.isImporting || state.isFindingPlaylists || state.isFindingBulkImports) Text(stringResource(R.string.importing))
                 playbackState.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                 state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                 state.libraryError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
@@ -416,7 +447,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
 }
 
 private fun canImport(state: LibraryState): Boolean =
-    !state.isImporting && !state.isFindingPlaylists && !state.isLoading && state.libraryError == null
+    !state.isImporting && !state.isFindingPlaylists && !state.isLoading && state.libraryError == null && !state.isFindingBulkImports
 
 private enum class MenuScreen { ABOUT, HELP, MANAGE_TAGS }
 
@@ -516,6 +547,10 @@ private fun HelpScreen(onBack: () -> Unit) {
         HelpTopic(
             title = stringResource(R.string.add_m3u_playlist),
             description = stringResource(R.string.help_add_m3u_playlist_description),
+        )
+        HelpTopic(
+            title = stringResource(R.string.help_bulk_import_title),
+            description = stringResource(R.string.help_bulk_import_description),
         )
     }
 }
@@ -962,6 +997,7 @@ private fun AddBookFab(
     onAddFile: () -> Unit,
     onAddFolder: () -> Unit,
     onAddPlaylist: () -> Unit,
+    onAddBulkFolder: () -> Unit,
 ) {
     var showSheet by remember { mutableStateOf(false) }
     FloatingActionButton(onClick = { if (canImport) showSheet = true }) {
@@ -992,6 +1028,14 @@ private fun AddBookFab(
                     onClick = {
                         showSheet = false
                         onAddPlaylist()
+                    },
+                )
+                AddBookSheetItem(
+                    label = stringResource(R.string.bulk_import_folders),
+                    description = stringResource(R.string.bulk_import_folders_description),
+                    onClick = {
+                        showSheet = false
+                        onAddBulkFolder()
                     },
                 )
             }
@@ -1027,6 +1071,78 @@ private fun PlaylistPickerDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun BulkImportPreviewDialog(
+    candidates: List<BulkImportCandidate>,
+    useFolderTags: Boolean,
+    sharedTag: String,
+    isImporting: Boolean,
+    onToggleFolderTags: (Boolean) -> Unit,
+    onSharedTagChange: (String) -> Unit,
+    onImport: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isImporting) onDismiss() },
+        title = { Text(stringResource(R.string.bulk_import_preview_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(candidates, key = { it.sourceUri }) { candidate ->
+                        val trackCount = pluralStringResource(
+                            R.plurals.bulk_import_track_count,
+                            candidate.tracks.size,
+                            candidate.tracks.size,
+                        )
+                        val sourceLabel = if (candidate.sourceType == "PLAYLIST") {
+                            stringResource(R.string.bulk_import_candidate_playlist, trackCount)
+                        } else {
+                            stringResource(R.string.bulk_import_candidate_folder, trackCount)
+                        }
+                        Column {
+                            Text(text = candidate.title, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = sourceLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isImporting) { onToggleFolderTags(!useFolderTags) },
+                ) {
+                    Checkbox(checked = useFolderTags, onCheckedChange = null, enabled = !isImporting)
+                    Text(stringResource(R.string.bulk_import_use_folder_tags))
+                }
+                OutlinedTextField(
+                    value = sharedTag,
+                    onValueChange = onSharedTagChange,
+                    label = { Text(stringResource(R.string.bulk_import_shared_tag_label)) },
+                    singleLine = true,
+                    enabled = !isImporting,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onImport,
+                enabled = !isImporting && candidates.isNotEmpty(),
+            ) {
+                Text(stringResource(R.string.bulk_import_continue, candidates.size))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isImporting) {
+                Text(stringResource(R.string.cancel))
+            }
         },
     )
 }

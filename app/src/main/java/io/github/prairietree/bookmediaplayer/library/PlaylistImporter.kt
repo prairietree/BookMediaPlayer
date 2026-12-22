@@ -38,9 +38,17 @@ internal fun importM3uPlaylist(
 ): PlaylistContents {
     val treeUri = Uri.parse(choice.treeUri)
     val documents = walkTree(resolver, treeUri)
-    val playlist = documents.singleOrNull { it.uri.toString() == choice.documentUri }
+    val playlist = documents.singleOrNull { it.uri == choice.documentUri }
         ?: throw IOException("Selected playlist is no longer available")
-    val content = readPlaylist(resolver, playlist.uri)
+    return importM3uPlaylist(resolver, documents, playlist)
+}
+
+internal fun importM3uPlaylist(
+    resolver: ContentResolver,
+    documents: List<TreeDocument>,
+    playlist: TreeDocument,
+): PlaylistContents {
+    val content = readPlaylist(resolver, Uri.parse(playlist.uri))
     val audioByPath = documents
         .filter { isAudioName(it.name) }
         .associateBy { it.path }
@@ -58,7 +66,7 @@ internal fun importM3uPlaylist(
             trackIndex = index,
             uri = document.uri.toString(),
             title = entry.title?.takeIf { it.isNotBlank() } ?: document.name,
-            durationMs = probeDurationMs(resolver, document.uri),
+            durationMs = probeDurationMs(resolver, Uri.parse(document.uri)),
         )
     }
     val title = playlist.name.substringBeforeLast('.', playlist.name).ifBlank { playlist.name }
@@ -116,11 +124,11 @@ internal fun parseM3u(content: String): List<PlaylistEntry> {
     return entries
 }
 
-private data class TreeDocument(val uri: Uri, val name: String, val path: String, val isDirectory: Boolean)
+internal data class TreeDocument(val uri: String, val name: String, val path: String, val isDirectory: Boolean)
 
 private data class PendingDirectory(val documentId: String, val path: String, val depth: Int)
 
-private fun walkTree(resolver: ContentResolver, treeUri: Uri): List<TreeDocument> {
+internal fun walkTree(resolver: ContentResolver, treeUri: Uri): List<TreeDocument> {
     val rootId = try {
         DocumentsContract.getTreeDocumentId(treeUri)
     } catch (error: IllegalArgumentException) {
@@ -153,7 +161,7 @@ private fun walkTree(resolver: ContentResolver, treeUri: Uri): List<TreeDocument
                     ?: throw IOException("Folder contains an unnamed document")
                 val path = if (directory.path.isEmpty()) name else "${directory.path}/$name"
                 val isDirectory = cursor.getString(mimeColumn) == DocumentsContract.Document.MIME_TYPE_DIR
-                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString()
                 documents += TreeDocument(uri, name, path, isDirectory)
                 if (isDirectory && visitedDirectories.add(id)) {
                     pending.add(PendingDirectory(id, path, directory.depth + 1))
@@ -191,10 +199,10 @@ private fun isAbsolutePlaylistPath(path: String): Boolean {
         WINDOWS_ABSOLUTE_PATH_REGEX.containsMatchIn(normalizedPath)
 }
 
-private fun isPlaylistName(name: String): Boolean =
+internal fun isPlaylistName(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("m3u", "m3u8")
 
-private fun isAudioName(name: String): Boolean =
+internal fun isAudioName(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase(Locale.ROOT) in
         setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "flac", "wav")
 
