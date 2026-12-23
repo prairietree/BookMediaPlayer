@@ -64,7 +64,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -96,6 +95,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalUriHandler
@@ -103,6 +103,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -169,6 +170,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     var bookPendingRemoval by remember { mutableStateOf<Book?>(null) }
     var menuScreen by rememberSaveable { mutableStateOf<MenuScreen?>(null) }
     var pendingManageTags by remember { mutableStateOf(false) }
+    var showAddBookSheet by rememberSaveable { mutableStateOf(false) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val coroutineScope = rememberCoroutineScope()
     BackHandler(enabled = drawerState.isOpen) {
@@ -334,6 +336,11 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         drawerState = drawerState,
         drawerContent = {
             AppDrawerContent(
+                canImport = canImport(state),
+                onAddBooks = {
+                    coroutineScope.launch { drawerState.close() }
+                    showAddBookSheet = true
+                },
                 onAbout = {
                     coroutineScope.launch { drawerState.close() }
                     menuScreen = MenuScreen.ABOUT
@@ -358,44 +365,44 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         val remainingBooks = sortedBooks
             .filterNot { it.id == activeBook?.id }
             .filter { matchesLibrarySearch(it, state.bookTags, searchQuery) }
+        if (showAddBookSheet) {
+            AddBookBottomSheet(
+                onDismiss = { showAddBookSheet = false },
+                onAddFile = {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "audio/*"
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    }
+                    audioPicker.launch(intent)
+                },
+                onAddFolder = {
+                    folderPicker.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    )
+                },
+                onAddPlaylist = {
+                    playlistFolderPicker.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    )
+                },
+                onAddBulkFolder = {
+                    bulkFolderPicker.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    )
+                },
+                onAddSingleFiles = {
+                    singleFileFolderPicker.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    )
+                },
+            )
+        }
         Scaffold(
-            floatingActionButton = {
-                AddBookFab(
-                    canImport = canImport(state),
-                    onAddFile = {
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "audio/*"
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                        }
-                        audioPicker.launch(intent)
-                    },
-                    onAddFolder = {
-                        folderPicker.launch(
-                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
-                        )
-                    },
-                    onAddPlaylist = {
-                        playlistFolderPicker.launch(
-                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
-                        )
-                    },
-                    onAddBulkFolder = {
-                        bulkFolderPicker.launch(
-                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
-                        )
-                    },
-                    onAddSingleFiles = {
-                        singleFileFolderPicker.launch(
-                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
-                        )
-                    },
-                )
-            },
             bottomBar = {
                 activeBook?.let { book ->
                     Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
@@ -481,7 +488,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                                 onOpenDetails = { detailsBookId = book.id },
                             )
                         }
-                        if (state.books.size < 2 && state.error == null && state.libraryError == null) {
+                        if (state.books.isEmpty() && state.error == null && state.libraryError == null) {
                             item {
                                 Text(
                                     stringResource(R.string.library_add_book_hint),
@@ -503,6 +510,8 @@ private enum class MenuScreen { ABOUT, HELP, MANAGE_TAGS }
 
 @Composable
 private fun AppDrawerContent(
+    canImport: Boolean,
+    onAddBooks: () -> Unit,
     onAbout: () -> Unit,
     onHelp: () -> Unit,
     onManageTags: () -> Unit,
@@ -514,6 +523,20 @@ private fun AppDrawerContent(
             modifier = Modifier.padding(16.dp),
         )
         HorizontalDivider()
+        NavigationDrawerItem(
+            label = {
+                Text(
+                    stringResource(R.string.add_books_title),
+                    color = if (canImport) Color.Unspecified else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                )
+            },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            selected = false,
+            onClick = { if (canImport) onAddBooks() },
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .semantics { if (!canImport) disabled() },
+        )
         NavigationDrawerItem(
             label = { Text(stringResource(R.string.about_title)) },
             icon = { Icon(Icons.Default.Info, contentDescription = null) },
@@ -1048,62 +1071,56 @@ private fun PlayPauseButton(isPlaying: Boolean, isFinished: Boolean, enabled: Bo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddBookFab(
-    canImport: Boolean,
+private fun AddBookBottomSheet(
+    onDismiss: () -> Unit,
     onAddFile: () -> Unit,
     onAddFolder: () -> Unit,
     onAddPlaylist: () -> Unit,
     onAddBulkFolder: () -> Unit,
     onAddSingleFiles: () -> Unit,
 ) {
-    var showSheet by remember { mutableStateOf(false) }
-    FloatingActionButton(onClick = { if (canImport) showSheet = true }) {
-        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_book_fab_description))
-    }
-    if (showSheet) {
-        ModalBottomSheet(onDismissRequest = { showSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 16.dp)) {
-                AddBookSheetItem(
-                    label = stringResource(R.string.add_audio_file),
-                    description = stringResource(R.string.add_audio_file_description),
-                    onClick = {
-                        showSheet = false
-                        onAddFile()
-                    },
-                )
-                AddBookSheetItem(
-                    label = stringResource(R.string.add_audio_folder),
-                    description = stringResource(R.string.add_audio_folder_description),
-                    onClick = {
-                        showSheet = false
-                        onAddFolder()
-                    },
-                )
-                AddBookSheetItem(
-                    label = stringResource(R.string.add_m3u_playlist),
-                    description = stringResource(R.string.add_m3u_playlist_description),
-                    onClick = {
-                        showSheet = false
-                        onAddPlaylist()
-                    },
-                )
-                AddBookSheetItem(
-                    label = stringResource(R.string.bulk_import_folders),
-                    description = stringResource(R.string.bulk_import_folders_description),
-                    onClick = {
-                        showSheet = false
-                        onAddBulkFolder()
-                    },
-                )
-                AddBookSheetItem(
-                    label = stringResource(R.string.add_single_files),
-                    description = stringResource(R.string.add_single_file_description),
-                    onClick = {
-                        showSheet = false
-                        onAddSingleFiles()
-                    },
-                )
-            }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(bottom = 16.dp)) {
+            AddBookSheetItem(
+                label = stringResource(R.string.add_audio_file),
+                description = stringResource(R.string.add_audio_file_description),
+                onClick = {
+                    onDismiss()
+                    onAddFile()
+                },
+            )
+            AddBookSheetItem(
+                label = stringResource(R.string.add_audio_folder),
+                description = stringResource(R.string.add_audio_folder_description),
+                onClick = {
+                    onDismiss()
+                    onAddFolder()
+                },
+            )
+            AddBookSheetItem(
+                label = stringResource(R.string.add_m3u_playlist),
+                description = stringResource(R.string.add_m3u_playlist_description),
+                onClick = {
+                    onDismiss()
+                    onAddPlaylist()
+                },
+            )
+            AddBookSheetItem(
+                label = stringResource(R.string.bulk_import_folders),
+                description = stringResource(R.string.bulk_import_folders_description),
+                onClick = {
+                    onDismiss()
+                    onAddBulkFolder()
+                },
+            )
+            AddBookSheetItem(
+                label = stringResource(R.string.add_single_files),
+                description = stringResource(R.string.add_single_file_description),
+                onClick = {
+                    onDismiss()
+                    onAddSingleFiles()
+                },
+            )
         }
     }
 }
