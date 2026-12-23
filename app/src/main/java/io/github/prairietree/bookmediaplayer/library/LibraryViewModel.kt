@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.prairietree.bookmediaplayer.R
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,10 +33,18 @@ data class LibraryState(
     val isBulkPreviewVisible: Boolean = false,
     val useBulkFolderTags: Boolean = false,
     val bulkSharedTag: String = "",
+    val singleFileCandidates: List<BulkImportCandidate> = emptyList(),
+    val isFindingSingleFiles: Boolean = false,
+    val isSingleFilePreviewVisible: Boolean = false,
+    val sharedSingleFileTag: String = "",
     val bookTags: Map<Long, List<String>> = emptyMap(),
     @StringRes val error: Int? = null,
     @StringRes val libraryError: Int? = null,
-)
+) {
+    /** True while any import or discovery operation is running; used to block overlapping operations. */
+    val isBusy: Boolean
+        get() = isImporting || isFindingPlaylists || isFindingBulkImports || isFindingSingleFiles
+}
 
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
     private val database = BookDatabase.getInstance(application)
@@ -103,7 +112,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun findPlaylists(uri: Uri, flags: Int) {
-        if (_state.value.isImporting || _state.value.isFindingPlaylists) return
+        if (_state.value.isBusy) return
         _state.update { it.copy(playlists = emptyList(), isFindingPlaylists = true, error = null) }
         viewModelScope.launch {
             try {
@@ -137,7 +146,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun findBulkImports(uri: Uri, flags: Int) {
         val current = _state.value
-        if (current.isImporting || current.isFindingPlaylists || current.isFindingBulkImports) return
+        if (current.isBusy) return
         _state.update {
             it.copy(
                 bulkCandidates = emptyList(),
@@ -181,6 +190,75 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun findSingleFileImports(uri: Uri, flags: Int) {
+        val current = _state.value
+        if (current.isBusy) return
+        _state.update {
+            it.copy(
+                singleFileCandidates = emptyList(),
+                isFindingSingleFiles = true,
+                isSingleFilePreviewVisible = false,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val candidates = withContext(Dispatchers.IO) {
+                    persistReadPermission(uri, flags)
+                    val resolver = getApplication<Application>().contentResolver
+                    val discovered = discoverSingleFileImports(resolver, uri)
+                    filterImportedBulkCandidates(
+                        discovered,
+                        dao.findAllSourceUris().toSet(),
+                        dao.findAllTrackUris().toSet(),
+                    )
+                }
+                if (candidates.isEmpty()) {
+                    _state.update { it.copy(error = R.string.no_single_file_imports_error) }
+                } else {
+                    _state.update { it.copy(singleFileCandidates = candidates, isSingleFilePreviewVisible = true) }
+                }
+            } catch (error: SecurityException) {
+                Log.e(TAG, "Failed to persist single-file folder access", error)
+                _state.update { it.copy(error = R.string.import_permission_error) }
+            } catch (error: IOException) {
+                Log.e(TAG, "Failed to scan folder for single-file imports", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: IllegalArgumentException) {
+                Log.e(TAG, "Invalid single-file folder or provider metadata", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to read library for single-file import", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                Log.e(TAG, "Unexpected failure while finding single-file imports", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } finally {
+                _state.update {
+                    it.copy(
+                        isFindingSingleFiles = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setSharedSingleFileTag(tag: String) {
+        _state.update { it.copy(sharedSingleFileTag = tag) }
+    }
+
+    fun dismissSingleFilePreview() {
+        _state.update {
+            it.copy(
+                singleFileCandidates = emptyList(),
+                isSingleFilePreviewVisible = false,
+                sharedSingleFileTag = "",
+            )
+        }
+    }
+
     fun setUseBulkFolderTags(enabled: Boolean) {
         _state.update { it.copy(useBulkFolderTags = enabled) }
     }
@@ -202,7 +280,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun importBulkCandidates() {
         val current = _state.value
-        if (current.isImporting || current.bulkCandidates.isEmpty()) return
+        if (current.isBusy || current.bulkCandidates.isEmpty()) return
         _state.update { it.copy(isImporting = true, isBulkPreviewVisible = false, error = null) }
         viewModelScope.launch {
             try {
@@ -240,6 +318,56 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                         bulkCandidates = emptyList(),
                         bulkSharedTag = "",
                         useBulkFolderTags = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun importSingleFileCandidates() {
+        val current = _state.value
+        if (current.isBusy || current.singleFileCandidates.isEmpty()) return
+        _state.update { it.copy(isImporting = true, isSingleFilePreviewVisible = false, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val filtered = filterImportedBulkCandidates(
+                        current.singleFileCandidates,
+                        dao.findAllSourceUris().toSet(),
+                        dao.findAllTrackUris().toSet(),
+                    )
+                    dao.insertBulkImports(
+                        candidates = filtered,
+                        useFolderTags = false,
+                        sharedTag = current.sharedSingleFileTag,
+                        findTagByLabel = tagDao::findByLabelIgnoreCase,
+                        insertTag = { tag -> tagDao.insert(tag) },
+                        assignTag = { relationship -> tagDao.assignTagToBook(relationship) },
+                    )
+                }
+            } catch (error: SecurityException) {
+                Log.e(TAG, "Single-file import access was revoked", error)
+                _state.update { it.copy(error = R.string.import_permission_error) }
+            } catch (error: IOException) {
+                Log.e(TAG, "Failed to read documents during single-file import", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: IllegalArgumentException) {
+                Log.e(TAG, "Invalid document during single-file import", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } catch (error: SQLiteException) {
+                Log.e(TAG, "Failed to save single-file imports", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                Log.e(TAG, "Unexpected failure during single-file import", error)
+                _state.update { it.copy(error = R.string.import_error) }
+            } finally {
+                _state.update {
+                    it.copy(
+                        isImporting = false,
+                        singleFileCandidates = emptyList(),
+                        sharedSingleFileTag = "",
                     )
                 }
             }
@@ -326,7 +454,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importPlaylist(choice: PlaylistChoice) {
-        if (_state.value.isImporting) return
+        if (_state.value.isBusy) return
         _state.update { it.copy(isImporting = true, showPlaylistPicker = false, error = null) }
         viewModelScope.launch {
             try {
@@ -368,7 +496,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun importDocument(uri: Uri, flags: Int, isFolder: Boolean) {
-        if (_state.value.isImporting || _state.value.isFindingPlaylists) return
+        if (_state.value.isBusy) return
         _state.update { it.copy(isImporting = true, error = null) }
         viewModelScope.launch {
             try {

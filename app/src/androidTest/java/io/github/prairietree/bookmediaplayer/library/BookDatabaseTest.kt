@@ -372,4 +372,46 @@ class BookDatabaseTest {
         assertEquals(emptyList<Long>(), tagDao.findTagIdsForBook(first))
         assertEquals(listOf(tagId), tagDao.findTagIdsForBook(second))
     }
+
+
+    @Test
+    fun insertBulkImportsCreatesOneTrackFileBooksAndAppliesSharedTag() = runBlocking {
+        val bookDao = database.bookDao()
+        val tagDao = database.tagDao()
+        val candidates = listOf(
+            BulkImportCandidate(
+                sourceUri = "content://tree/a.mp3",
+                title = "a.mp3",
+                sourceType = "FILE",
+                folderUri = "content://tree",
+                tags = emptyList(),
+                tracks = listOf(BookTrack(0, 0, "content://tree/a.mp3", "a.mp3", 60_000)),
+            ),
+            BulkImportCandidate(
+                sourceUri = "content://tree/b.flac",
+                title = "b.flac",
+                sourceType = "FILE",
+                folderUri = "content://tree",
+                tags = emptyList(),
+                tracks = listOf(BookTrack(0, 0, "content://tree/b.flac", "b.flac", null)),
+            ),
+        )
+        bookDao.insertBulkImports(
+            candidates = candidates,
+            useFolderTags = false,
+            sharedTag = "  Singles  ",
+            findTagByLabel = tagDao::findByLabel,
+            insertTag = tagDao::insert,
+            assignTag = { tagDao.assignTagToBook(it) },
+        )
+
+        val books = bookDao.observeBooks().first()
+        assertEquals(2, books.size)
+        assertEquals(listOf("FILE"), books.map { it.sourceType }.distinct())
+        for (book in books) {
+            assertEquals(1, bookDao.findTracks(book.id).size)
+            assertEquals(listOf(BookTagLabel(book.id, "Singles")), tagDao.observeBookTagLabels().first().filter { it.bookId == book.id })
+        }
+        assertEquals(60_000L, bookDao.findById(books.first { it.title == "a.mp3" }.id)?.durationMs)
+    }
 }

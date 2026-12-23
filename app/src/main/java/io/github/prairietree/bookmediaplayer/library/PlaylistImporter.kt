@@ -206,7 +206,7 @@ internal fun isAudioName(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase(Locale.ROOT) in
         setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "flac", "wav")
 
-private const val MAX_DOCUMENTS = 10_000
+internal const val MAX_DOCUMENTS = 10_000
 private const val MAX_DIRECTORY_DEPTH = 32
 private const val MAX_PLAYLIST_BYTES = 1_048_576
 private val WINDOWS_ABSOLUTE_PATH_REGEX = Regex("^[A-Za-z]:/")

@@ -213,6 +213,15 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
             else viewModel.findBulkImports(uri, result.data?.flags ?: 0)
         }
     }
+    val singleFileFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri == null) viewModel.reportPickerError()
+            else viewModel.findSingleFileImports(uri, result.data?.flags ?: 0)
+        }
+    }
 
     if (state.showPlaylistPicker) {
         PlaylistPickerDialog(
@@ -232,6 +241,17 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
             onSharedTagChange = viewModel::setBulkSharedTag,
             onImport = viewModel::importBulkCandidates,
             onDismiss = viewModel::dismissBulkPreview,
+        )
+    }
+
+    if (state.isSingleFilePreviewVisible) {
+        SingleFileImportPreviewDialog(
+            candidates = state.singleFileCandidates,
+            sharedTag = state.sharedSingleFileTag,
+            isImporting = state.isImporting,
+            onSharedTagChange = viewModel::setSharedSingleFileTag,
+            onImport = viewModel::importSingleFileCandidates,
+            onDismiss = viewModel::dismissSingleFilePreview,
         )
     }
 
@@ -367,6 +387,12 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
                         )
                     },
+                    onAddSingleFiles = {
+                        singleFileFolderPicker.launch(
+                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                        )
+                    },
                 )
             },
             bottomBar = {
@@ -471,7 +497,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
 }
 
 private fun canImport(state: LibraryState): Boolean =
-    !state.isImporting && !state.isFindingPlaylists && !state.isLoading && state.libraryError == null && !state.isFindingBulkImports
+    !state.isImporting && !state.isFindingPlaylists && !state.isLoading && state.libraryError == null && !state.isFindingBulkImports && !state.isFindingSingleFiles
 
 private enum class MenuScreen { ABOUT, HELP, MANAGE_TAGS }
 
@@ -573,12 +599,16 @@ private fun HelpScreen(onBack: () -> Unit) {
             description = stringResource(R.string.help_add_m3u_playlist_description),
         )
         HelpTopic(
+            title = stringResource(R.string.add_single_files),
+            description = stringResource(R.string.help_single_files_description),
+        )
+        HelpTopic(
             title = stringResource(R.string.help_bulk_import_title),
             description = stringResource(R.string.help_bulk_import_description),
         )
     }
-}
 
+}
 @Composable
 private fun HelpTopic(title: String, description: String) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1022,6 +1052,7 @@ private fun AddBookFab(
     onAddFolder: () -> Unit,
     onAddPlaylist: () -> Unit,
     onAddBulkFolder: () -> Unit,
+    onAddSingleFiles: () -> Unit,
 ) {
     var showSheet by remember { mutableStateOf(false) }
     FloatingActionButton(onClick = { if (canImport) showSheet = true }) {
@@ -1060,6 +1091,14 @@ private fun AddBookFab(
                     onClick = {
                         showSheet = false
                         onAddBulkFolder()
+                    },
+                )
+                AddBookSheetItem(
+                    label = stringResource(R.string.add_single_files),
+                    description = stringResource(R.string.add_single_file_description),
+                    onClick = {
+                        showSheet = false
+                        onAddSingleFiles()
                     },
                 )
             }
@@ -1145,6 +1184,53 @@ private fun BulkImportPreviewDialog(
                 ) {
                     Checkbox(checked = useFolderTags, onCheckedChange = null, enabled = !isImporting)
                     Text(stringResource(R.string.bulk_import_use_folder_tags))
+                }
+                OutlinedTextField(
+                    value = sharedTag,
+                    onValueChange = onSharedTagChange,
+                    label = { Text(stringResource(R.string.bulk_import_shared_tag_label)) },
+                    singleLine = true,
+                    enabled = !isImporting,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onImport,
+                enabled = !isImporting && candidates.isNotEmpty(),
+            ) {
+                Text(stringResource(R.string.bulk_import_continue, candidates.size))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isImporting) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun SingleFileImportPreviewDialog(
+    candidates: List<BulkImportCandidate>,
+    sharedTag: String,
+    isImporting: Boolean,
+    onSharedTagChange: (String) -> Unit,
+    onImport: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isImporting) onDismiss() },
+        title = { Text(stringResource(R.string.single_file_import_preview_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(candidates, key = { it.sourceUri }) { candidate ->
+                        Text(
+                            text = candidate.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
                 OutlinedTextField(
                     value = sharedTag,

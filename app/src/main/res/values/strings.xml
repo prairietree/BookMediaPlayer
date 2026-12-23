@@ -37,6 +37,11 @@
     <string name="bulk_import_shared_tag_label">Tag to add to all imported books (optional)</string>
     <string name="bulk_import_continue">Import %1$d books</string>
     <string name="no_bulk_imports_error">No new books were found in that folder. Folders and playlists that are empty or already imported are skipped.</string>
+    <string name="no_single_file_imports_error">No new audio files were found in that folder. Subfolders, non-audio files, and files already in your library are skipped.</string>
+    <string name="add_single_files">Add single files</string>
+    <string name="add_single_file_description">Import each audio file in a folder as its own book.</string>
+    <string name="single_file_import_preview_title">Review files to import</string>
+    <string name="help_single_files_description">Choose a folder and every supported audio file directly inside it becomes its own book with a single track. Subfolders, non-audio files, and files already in your library are skipped. Nothing is written until you confirm the preview list, and you can optionally tag all imported books.</string>
     <string name="help_bulk_import_title">Bulk import folders</string>
     <string name="help_bulk_import_description">Choose a folder and the app scans it recursively. Only leaf folders (folders with no subfolders) become books: a leaf folder with M3U/M3U8 playlists becomes one book per valid playlist, and a leaf folder without playlists becomes one book from its audio files in natural filename order. Media files directly inside folders that have subfolders are ignored. Folders and playlists that are empty, already imported, or share tracks with books already in your library are skipped. Nothing is written until you confirm the preview list, and you can optionally tag each imported book with its folder path names.</string>
     <string name="add_book_fab_description">Add a book</string>

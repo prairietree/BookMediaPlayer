@@ -220,4 +220,44 @@ class BulkImporterTest {
         title = document.name,
         tracks = emptyList(),
     )
+
+
+    @Test
+    fun plansOneFileCandidatePerAudioDirectChildInNaturalOrder() {
+        val root = directory("Audiobooks", "Audiobooks")
+        val documents = listOf(
+            file("track10.mp3", "Audiobooks/track10.mp3"),
+            file("track2.mp3", "Audiobooks/track2.mp3"),
+            file("notes.txt", "Audiobooks/notes.txt"),
+            directory("Subfolder", "Audiobooks/Subfolder"),
+        )
+        val result = planSingleFileCandidates(documents, root)
+        assertEquals(listOf("track2", "track10"), result.map { it.title })
+        assertEquals(listOf("FILE"), result.map { it.sourceType }.distinct())
+        assertEquals(1, result.first().tracks.size)
+        assertEquals("track2.mp3", result.first().tracks.single().title)
+        assertEquals("content://tree/Audiobooks", result.first().folderUri)
+    }
+
+    @Test
+    fun skipsNonAudioAndDirectoryEntriesEntirely() {
+        val documents = listOf(
+            file("cover.jpg", "Root/cover.jpg"),
+            file("playlist.m3u", "Root/playlist.m3u"),
+            directory("Chapter 01", "Root/Chapter 01"),
+        )
+        assertEquals(emptyList<BulkImportCandidate>(), planSingleFileCandidates(documents))
+    }
+
+    @Test
+    fun singleFileCandidatesAreDeduplicatedByTrackUri() {
+        val fresh = candidate(sourceUri = "content://tree/a.mp3", trackUris = listOf("content://tree/a.mp3"))
+        val alreadyImported = candidate(sourceUri = "content://tree/b.mp3", trackUris = listOf("content://tree/b.mp3"))
+        val result = filterImportedBulkCandidates(
+            candidates = listOf(fresh, alreadyImported),
+            importedSourceUris = emptySet(),
+            importedTrackUris = setOf("content://tree/b.mp3"),
+        )
+        assertEquals(listOf(fresh), result)
+    }
 }

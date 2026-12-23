@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * A book discovered by a recursive bulk scan, before anything is written to the database.
@@ -173,6 +175,101 @@ internal fun discoverBulkImports(
         } else {
             candidate
         }
+    }
+}
+
+/**
+ * Plans one FILE candidate per supported audio file that is a direct child of the selected
+ * folder. Subdirectories, playlists, and unsupported extensions are ignored. Files are kept
+ * in natural filename order so the preview matches insertion order.
+ */
+internal fun planSingleFileCandidates(
+    documents: List<TreeDocument>,
+    root: TreeDocument? = null,
+): List<BulkImportCandidate> {
+    val folderUri = root?.uri ?: ""
+    return documents
+        .filterNot { it.isDirectory }
+        .filter { isAudioName(it.name) }
+        .sortedWith { left, right -> naturalFilenameOrder.compare(left.name, right.name) }
+        .map { document ->
+            BulkImportCandidate(
+                sourceUri = document.uri,
+                title = document.name.substringBeforeLast('.', document.name),
+                sourceType = "FILE",
+                folderUri = folderUri,
+                tags = emptyList(),
+                tracks = listOf(
+                    BookTrack(
+                        bookId = 0,
+                        trackIndex = 0,
+                        uri = document.uri,
+                        title = document.name,
+                        durationMs = null,
+                    ),
+                ),
+            )
+        }
+}
+
+/**
+ * Scans only the direct children of the selected tree and builds one FILE candidate per
+ * supported audio file. Unlike [discoverBulkImports] this never recurses into subfolders.
+ * Duration probing is non-fatal; provider/security/invalid-root failures propagate.
+ */
+internal suspend fun discoverSingleFileImports(
+    resolver: ContentResolver,
+    treeUri: Uri,
+): List<BulkImportCandidate> {
+    currentCoroutineContext().ensureActive()
+
+    val rootId = try {
+        DocumentsContract.getTreeDocumentId(treeUri)
+    } catch (error: IllegalArgumentException) {
+        throw IOException("Invalid selected folder", error)
+    }
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootId)
+    val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    val documents = mutableListOf<TreeDocument>()
+    resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+        val idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val nameColumn =
+            cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+        while (cursor.moveToNext()) {
+            if (documents.size >= MAX_DOCUMENTS) {
+                throw IOException("Selected folder contains too many files to scan")
+            }
+            val id = cursor.getString(idColumn)
+                ?: throw IOException("Folder contains a document without an ID")
+            val name = cursor.getString(nameColumn)?.takeIf { it.isNotBlank() }
+                ?: throw IOException("Folder contains an unnamed document")
+            val isDirectory = cursor.getString(mimeColumn) == DocumentsContract.Document.MIME_TYPE_DIR
+            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString()
+            documents += TreeDocument(uri, name, name, isDirectory)
+        }
+    } ?: throw IOException("Could not list folder contents")
+    val rootName = resolver.query(
+        DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId),
+        arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+        null,
+        null,
+        null,
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+    } ?: treeUri.toString()
+    val root = TreeDocument(treeUri.toString(), rootName, rootName, true)
+    return planSingleFileCandidates(documents, root).map { candidate ->
+        candidate.copy(
+            tracks = candidate.tracks.map { track ->
+                currentCoroutineContext().ensureActive()
+                track.copy(durationMs = probeDurationMs(resolver, Uri.parse(track.uri)))
+            },
+        )
     }
 }
 
