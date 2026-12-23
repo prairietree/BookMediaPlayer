@@ -24,10 +24,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,7 +96,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalUriHandler
@@ -163,7 +165,6 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     var detailsBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     var bookSort by rememberSaveable { mutableStateOf(BookSort.LAST_PLAYED) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var isSearchFocused by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var bookPendingRemoval by remember { mutableStateOf<Book?>(null) }
     var menuScreen by rememberSaveable { mutableStateOf<MenuScreen?>(null) }
@@ -420,15 +421,15 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                     .padding(horizontal = 12.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val isSearchActive = isSearchFocused || searchQuery.isNotEmpty()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (!isSearchActive) {
-                        IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.open_menu))
-                        }
+                    IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
+                        Icon(
+                            Icons.Default.Menu,
+                            contentDescription = stringResource(R.string.open_menu),
+                        )
                     }
                     OutlinedTextField(
                         value = searchQuery,
@@ -438,8 +439,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("book-search")
-                            .onFocusChanged { isSearchFocused = it.isFocused },
+                            .testTag("book-search"),
                         placeholder = { Text(stringResource(R.string.search_books_hint)) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
@@ -544,6 +544,7 @@ private fun AboutScreen(onBack: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -572,6 +573,7 @@ private fun HelpScreen(onBack: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -625,7 +627,7 @@ private fun ManageTagsScreen(onBack: () -> Unit) {
     var tagPendingRename by remember { mutableStateOf<TagWithCount?>(null) }
     var tagPendingRemoval by remember { mutableStateOf<Tag?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp)) {
+    Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
                 Icon(
@@ -1713,7 +1715,10 @@ private fun RenameBookDialog(
 @Composable
 private fun PlayerScreen(state: PlaybackState, onBack: () -> Unit, onToggle: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Button(onClick = onBack) { Text(stringResource(R.string.back_to_library)) }

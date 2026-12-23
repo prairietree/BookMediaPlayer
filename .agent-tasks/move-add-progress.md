@@ -1,0 +1,1 @@
+move the add new books from floting icon on main page to main menu. Update background note that shows on main page when no books are loaded.
