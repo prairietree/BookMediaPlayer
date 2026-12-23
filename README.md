@@ -1,90 +1,99 @@
 # BookMediaPlayer
 
-An Android app for long-form audio. See [design notes](BookMediaPlayerDesignNotes.md)
-for the planned features and architecture.
+BookMediaPlayer is a free, open-source Android app for long-form audio such as
+audiobooks, lectures, and talks. It keeps your library on your device — no
+accounts, no cloud services — and remembers exactly where you stopped listening
+in every book.
 
-## Project setup
+## Features
 
-- Install JDK 17 and Android Studio with the Android SDK Platform 35 and build
-  tools. The app requires Android 14 (API 34) or newer.
-- Open this directory in Android Studio and allow Gradle to sync, or set
-  `ANDROID_HOME` to your SDK directory and run `./gradlew assembleDebug`.
-- The debug APK is written to `app/build/outputs/apk/debug/`.
+- Import single audio files, whole folders, or M3U/M3U8 playlists
+- Remembers playback position per book, including the current track for
+  multi-track books
+- Mini player with play/pause and ±15-second seek from the library screen
+- Full player with adjustable playback speed (remembered per book)
+- Sleep timer that pauses playback after a chosen interval
+- Sort your library by last played, last added, or title
+- Book details: edit titles, reset progress, or remove books
+- Tag books with custom labels (manage tags in the navigation drawer)
+- Rename book tidels to whatever works best for you.
+- Main play list is searchable by Titel and Tag. 
 
-## Release builds
+## How to Use
 
-GitHub Actions builds a signed release APK on every push and makes it available
-as an Actions artifact for 14 days. Pushing a version tag beginning with `v`
-(for example, `v0.1.0`) also publishes the APK as a GitHub Release.
-The workflow can also be started manually from the Actions tab.
-Increase `versionCode` in `app/build.gradle.kts` for each new release so Android
-can distinguish updates; update `versionName` to match the release version.
+### Adding books
 
+1. On the hombuger menu choose "Add books".
+2. Choose what to import: a single audio file, a folder of audio files, or an
+   M3U/M3U8 playlist.
+3. Pick the file or folder with Android's document picker and grant access when
+   asked.
+
+Notes on imports:
+
+- Folder imports include only audio files directly inside the chosen folder
+  (subfolders are skipped), ordered by natural filename sort so track 2 comes
+  before track 10. The track list is captured at import time.
+- For playlists, select the folder that contains the playlist; referenced tracks
+  must live inside that folder and only relative paths in the playlist are
+  supported.
+- The same file or folder can be added more than once as independent entries.
+
+### Playing books
+
+- Tap a book to start or resume it. Your position is saved automatically as you
+  listen, so you can always pick up where you left off.
+- Use the mini player bar at the bottom of the Library screen to play/pause or
+  skip ±30 seconds without opening the player.
+- Open a book's details (details icon) for playback controls: start/pause,
+  skip 15 seconds, navigate tracks, and change playback speed.
+- Set a sleep timer from the player to pause playback after an interval; it is
+  cancelled automatically when you switch books or stop playback.
+
+### Managing your library
+
+- Use the sort menu above the library to order books by last played, last added,
+  or title.
+- The details icon on a book shows saved progress and lets you rename it, reset
+  its progress, or remove it from the library (the audio files themselves are
+  not deleted).
+- Add, rename, and remove tags through **Manage Tags** in the navigation drawer.
+
+## Installing
+
+### Download the APK
+
+1. Go to the [Releases page](https://github.com/prairietree/BookMediaPlayer/releases)
+   and download `book-media-player-release.apk` from the latest release.
+2. On your phone, allow installing apps from unknown sources when prompted
+   (Settings → Apps → Install unknown apps, for your browser or file manager).
+3. Open the downloaded APK and follow the prompts to install.
+
+**Requirements:** Android 14 (API level 34) or newer.
+
+### Build it yourself
+
+You need [JDK 17](https://adoptium.net/) and the Android SDK (platform 35,
+build-tools 35.0.0). Android Studio can install these for you; a plain Gradle
+command-line setup works too.
+
+```bash
+git clone https://github.com/prairietree/BookMediaPlayer.git
+cd BookMediaPlayer
+./gradlew assembleDebug
 ```
-git tag v0.1.0
-git push origin v0.1.0
-```
 
-The repository must have the Actions secrets `SIGNING_KEYSTORE_BASE64`
-(the base64-encoded JKS file), `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`,
-and `SIGNING_KEY_PASSWORD`. Keep the original keystore and its passwords backed
-up securely: updates must be signed with the same key. Never commit the
-keystore or passwords to the repository.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Copy
+it to your device and install it the same way as above.
 
-Release builds currently do not use code or resource shrinking.
+For a release build, run `./gradlew assembleRelease` instead. Unsigned release
+APKs are fine for personal use; if you want a signed release locally, set the
+`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, and
+`SIGNING_KEY_PASSWORD` environment variables before building.
 
-The library can import individual audio files or folders through the Android
-document picker and remembers them across app restarts. Folder imports include
-audio files directly inside the selected folder, ordered by natural filename
-sort (for example, track 2 before track 10). Files in subfolders are not
-included, and the track list is captured at import time; refresh is not yet
-available. M3U/M3U8 playlists can be imported by selecting their containing
-folder and choosing a playlist. Referenced tracks must be inside that folder
-and accessible through the folder permission; only relative playlist paths are
-supported. Absolute paths are rejected because Android's document picker does
-not provide a reliable filesystem path for matching them to the selected folder.
-The same file or folder can be added more than once.
+## License
 
-Select a book to play it; its track and position are saved periodically and
-when playback pauses or switches books. Use the sort menu above the library to
-order books by last played, last added, or title. Unplayed books follow played
-books when sorting by last played. Use the details icon on a book to see its
-saved progress, edit its title, reset it, or remove the book. Its playback
-controls can start or pause the book, skip 15 seconds, navigate tracks, and
-adjust playback speed; speed is remembered separately for each book. The mini
-player continues to control the currently loaded book while viewing details.
-The sleep timer pauses the active book after the selected interval, continues
-when leaving details, and is cancelled when switching books or stopping the
-playback service.
-The progress bar on each book uses the total duration across its tracks. The
-app checks older books for missing durations in the background; if a duration
-cannot be read, the bar remains empty.
-Additional player controls such as custom skip intervals are
-not implemented yet.
+BookMediaPlayer is open source under the license in [LICENSE](LICENSE).
 
-## Book Tags
-
-BookMediaPlayer now supports tagging books with short text labels. A book can have zero or more tags, and a tag can belong to multiple books.
-
-- Add, rename, and remove tags through the "Manage Tags" option in the navigation drawer
-- Tags are persistent across app restarts
-- Renaming a tag preserves its associations with books
-- Deleting a tag removes its associations without deleting books from the library
-- Existing books start with no tags
-- Book-tag relationships are stored in `book_tags` and automatically managed by the app
-- Book-tagging UI is not available yet, so newly created tags currently have zero assigned books
-
-### Implementation Details
-
-**Database Changes:**
-- Added `tags` table with columns for ID and label (unique)
-- Added `book_tags` junction table to associate books with tags
-- Implemented non-destructive migration from version 6 to 7
-- Preserve existing books, tracks, and playback data during upgrade
-- Existing books start with no tags
-
-**Data Layer:**
-- Added Room DAO operations for tags and book-tag relationships
-- Prevent duplicate relationships using database constraints
-- Data access methods for managing tags and associations
-
+For architecture and implementation details, see the
+[design notes](BookMediaPlayerDesignNotes.md).

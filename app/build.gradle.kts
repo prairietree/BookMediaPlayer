@@ -34,8 +34,12 @@ android {
         applicationId = "io.github.prairietree.bookmediaplayer"
         minSdk = 34
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Overridable from CI (e.g. -PappVersionName=1.2.0) so the About page
+        // reflects the release tag; falls back to these defaults locally.
+        versionCode = providers.gradleProperty("appVersionCode")
+            .map { it.toIntOrNull() ?: error("appVersionCode must be an integer, got '$it'") }
+            .getOrElse(1)
+        versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

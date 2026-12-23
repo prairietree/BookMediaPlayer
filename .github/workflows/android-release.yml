@@ -36,7 +36,23 @@ jobs:
           trap 'rm -f "$SIGNING_KEYSTORE_PATH"' EXIT
           printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$SIGNING_KEYSTORE_PATH"
           chmod 600 "$SIGNING_KEYSTORE_PATH"
-          ./gradlew --no-daemon assembleRelease
+          # Derive the version from the tag (v1.2.3 -> 1.2.3) when building a
+          # tagged release; otherwise mark the build as a dev snapshot so it is
+          # never mistaken for a real release.
+          GRADLE_VERSION_ARGS=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+            if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "Tag '$GITHUB_REF_NAME' is not vMAJOR.MINOR.PATCH[-suffix]" >&2
+              exit 1
+            fi
+            IFS=. read -r MAJOR MINOR PATCH <<< "${VERSION_NAME%%-*}"
+            VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+            GRADLE_VERSION_ARGS+=("-PappVersionName=$VERSION_NAME" "-PappVersionCode=$VERSION_CODE")
+          else
+            GRADLE_VERSION_ARGS+=("-PappVersionName=0.0.0-dev+${GITHUB_SHA::7}")
+          fi
+          ./gradlew --no-daemon assembleRelease "${GRADLE_VERSION_ARGS[@]}"
       - name: Rename release APK
         run: mv app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/book-media-player-release.apk
       - uses: actions/upload-artifact@v6

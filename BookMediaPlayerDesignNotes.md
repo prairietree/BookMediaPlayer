@@ -271,3 +271,35 @@ with the snap-confined install under Wayland/KDE. Fixes, in order of likelihood:
    ```bash
    QT_QPA_PLATFORM=xcb emulator -avd Medium_Phone_API_37.0 -gpu swiftshader_indirect
    ```
+
+
+## Project setup
+
+- Install JDK 17 and Android Studio with the Android SDK Platform 35 and build
+  tools. The app requires Android 14 (API 34) or newer.
+- Open this directory in Android Studio and allow Gradle to sync, or set
+  `ANDROID_HOME` to your SDK directory and run `./gradlew assembleDebug`.
+- The debug APK is written to `app/build/outputs/apk/debug/`.
+
+## Release builds
+
+GitHub Actions builds a signed release APK on every push and makes it available
+as an Actions artifact for 14 days. Pushing a version tag beginning with `v`
+(for example, `v0.1.0`) also publishes the APK as a GitHub Release.
+The workflow can also be started manually from the Actions tab.
+Increase `versionCode` in `app/build.gradle.kts` for each new release so Android
+can distinguish updates; update `versionName` to match the release version.
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The repository must have the Actions secrets `SIGNING_KEYSTORE_BASE64`
+(the base64-encoded JKS file), `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`,
+and `SIGNING_KEY_PASSWORD`. Keep the original keystore and its passwords backed
+up securely: updates must be signed with the same key. Never commit the
+keystore or passwords to the repository.
+
+Release builds currently do not use code or resource shrinking.
+
