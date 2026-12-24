@@ -86,6 +86,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -119,6 +120,10 @@ import io.github.prairietree.bookmediaplayer.library.LibraryState
 import io.github.prairietree.bookmediaplayer.library.LibraryViewModel
 import io.github.prairietree.bookmediaplayer.library.BulkImportCandidate
 import io.github.prairietree.bookmediaplayer.library.Book
+import io.github.prairietree.bookmediaplayer.library.BookTrack
+import io.github.prairietree.bookmediaplayer.library.TRACK_PREVIEW_LIMIT
+import io.github.prairietree.bookmediaplayer.library.trackLocation
+import io.github.prairietree.bookmediaplayer.library.tracksForDisplay
 import io.github.prairietree.bookmediaplayer.library.PlaylistChoice
 import io.github.prairietree.bookmediaplayer.library.BookSort
 import io.github.prairietree.bookmediaplayer.library.TagsViewModel
@@ -168,6 +173,9 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     val tagsState by tagsViewModel.state.collectAsStateWithLifecycle()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var detailsBookId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var allTracksBookId by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Clear the all-tracks target if the details screen closes (e.g. book removed elsewhere).
+    LaunchedEffect(detailsBookId) { if (detailsBookId == null) allTracksBookId = null }
     var bookSort by rememberSaveable { mutableStateOf(BookSort.LAST_PLAYED) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -181,8 +189,13 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     BackHandler(enabled = drawerState.isOpen) {
         coroutineScope.launch { drawerState.close() }
     }
-    BackHandler(enabled = showPlayer || detailsBookId != null || menuScreen != null) {
-        if (showPlayer) showPlayer = false else if (detailsBookId != null) detailsBookId = null else menuScreen = null
+    BackHandler(enabled = showPlayer || allTracksBookId != null || detailsBookId != null || menuScreen != null) {
+        when {
+            showPlayer -> showPlayer = false
+            allTracksBookId != null -> allTracksBookId = null
+            detailsBookId != null -> detailsBookId = null
+            else -> menuScreen = null
+        }
     }
 
     val audioPicker = rememberLauncherForActivityResult(
@@ -314,9 +327,25 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     detailsBookId?.let { id ->
         val trackCountFlow = remember(id) { viewModel.observeTrackCount(id) }
         val trackCount by trackCountFlow.collectAsStateWithLifecycle(initialValue = 1)
+        val tracksFlow = remember(id) { viewModel.observeTracks(id) }
+        // Null until the first Room emission so the section does not flash "No tracks found".
+        val tracks by tracksFlow.collectAsStateWithLifecycle(initialValue = null)
+        val detailsBook = state.books.find { it.id == id }
+        val displayTracks = remember(detailsBook, tracks) {
+            tracks?.let { stored -> detailsBook?.let { tracksForDisplay(it, stored) } }
+        }
+        if (allTracksBookId == id && displayTracks != null) {
+            AllTracksScreen(
+                tracks = displayTracks,
+                onBack = { allTracksBookId = null },
+                bottomBar = { CurrentMiniPlayer(playbackState, onOpen = { showPlayer = true }, playback = playback) },
+            )
+            return
+        }
         BookDetailsScreen(
-            book = state.books.find { it.id == id },
+            book = detailsBook,
             trackCount = trackCount,
+            tracks = displayTracks,
             isLoading = state.isLoading,
             error = state.libraryError,
             actionError = state.error,
@@ -331,6 +360,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
                 detailsBookId = null
                 pendingManageTags = true
             },
+            onShowAllTracks = { allTracksBookId = id },
             onBack = { detailsBookId = null },
             onEditTitle = viewModel::clearError,
             onSaveTitle = { title, onSaved -> viewModel.renameBook(id, title, onSaved) },
@@ -1312,6 +1342,7 @@ private fun SingleFileImportPreviewDialog(
 private fun BookDetailsScreen(
     book: Book?,
     trackCount: Int,
+    tracks: List<BookTrack>?,
     isLoading: Boolean,
     error: Int?,
     actionError: Int?,
@@ -1323,6 +1354,7 @@ private fun BookDetailsScreen(
     onAssignTag: (Long) -> Unit,
     onUnassignTag: (Long) -> Unit,
     onManageTags: () -> Unit,
+    onShowAllTracks: () -> Unit,
     onBack: () -> Unit,
     onEditTitle: () -> Unit,
     onSaveTitle: (String, () -> Unit) -> Unit,
@@ -1399,6 +1431,9 @@ private fun BookDetailsScreen(
                         onUnassignTag = onUnassignTag,
                         onManageTags = onManageTags,
                     )
+                    if (tracks != null) {
+                        BookTracksSection(tracks = tracks, onShowAll = onShowAllTracks)
+                    }
                     BookInformationSection(book = book, trackCount = trackCount)
                     DangerZoneSection(
                         onResetProgress = onResetProgress,
@@ -1456,6 +1491,76 @@ private fun BookInformationSection(book: Book, trackCount: Int) {
 @Composable
 private fun BookInformationRow(label: String, value: String) {
     Text(stringResource(R.string.book_information_row, label, value))
+}
+
+@Composable
+private fun BookTracksSection(tracks: List<BookTrack>, onShowAll: () -> Unit) {
+    Column(
+        modifier = Modifier.testTag("book-tracks-section"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(stringResource(R.string.book_tracks_title), style = MaterialTheme.typography.titleMedium)
+        if (tracks.isEmpty()) {
+            Text(stringResource(R.string.no_tracks_found))
+        } else {
+            tracks.take(TRACK_PREVIEW_LIMIT).forEach { track ->
+                key(track.trackIndex) { TrackRow(track) }
+            }
+            if (tracks.size > TRACK_PREVIEW_LIMIT) {
+                TextButton(onClick = onShowAll, modifier = Modifier.testTag("show-all-tracks")) {
+                    Text(stringResource(R.string.book_tracks_show_all, tracks.size))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackRow(track: BookTrack, showLocation: Boolean = false) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.track_row_title, track.trackIndex + 1, track.title),
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                track.durationMs?.takeIf { it > 0 }?.let(::formatTime) ?: stringResource(R.string.unknown_duration),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (showLocation) {
+            val location = remember(track.uri, track.title) { trackLocation(track.uri, track.title) }
+            Text(stringResource(R.string.track_file_name, location.fileName), style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (location.folderPath.isEmpty()) stringResource(R.string.track_folder_root)
+                else stringResource(R.string.track_folder_path, location.folderPath),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AllTracksScreen(tracks: List<BookTrack>, onBack: () -> Unit, bottomBar: @Composable () -> Unit) {
+    Scaffold(bottomBar = bottomBar) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back_to_library))
+                }
+                Text(stringResource(R.string.all_tracks_title), style = MaterialTheme.typography.headlineMedium)
+            }
+            LazyColumn(modifier = Modifier.fillMaxSize().testTag("all-tracks-list")) {
+                items(tracks, key = { it.trackIndex }) { track ->
+                    TrackRow(track, showLocation = true)
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
 }
 
 private fun formatDate(timestampMs: Long): String =

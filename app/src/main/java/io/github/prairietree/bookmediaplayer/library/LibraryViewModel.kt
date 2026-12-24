@@ -58,6 +58,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun observeTrackCount(bookId: Long): Flow<Int> = dao.observeTrackCount(bookId)
 
+    fun observeTracks(bookId: Long): Flow<List<BookTrack>> = dao.observeTracks(bookId)
+
     init {
         viewModelScope.launch {
             dao.observeBooks()

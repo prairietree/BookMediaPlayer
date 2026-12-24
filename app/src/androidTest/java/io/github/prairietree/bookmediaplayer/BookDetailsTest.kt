@@ -23,10 +23,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.prairietree.bookmediaplayer.library.Book
 import io.github.prairietree.bookmediaplayer.library.BookDatabase
@@ -437,6 +439,77 @@ class BookDetailsTest {
                 if (classicsId != 0L) tagDao.delete(classicsId)
             }
             audio.delete()
+        }
+    }
+
+    @Test
+    fun detailsTracksSectionPreviewsSevenTracksAndShowAllOpensFullList() {
+        val context = compose.activity
+        val bookDao = BookDatabase.getInstance(context).bookDao()
+        var folderBookId = 0L
+        var fileBookId = 0L
+        try {
+            runBlocking {
+                folderBookId = bookDao.insertBookWithTracks(
+                    Book(sourceUri = "content://tree/primary%3ATracksTest", title = "Details Tracks Folder", createdAt = 1, sourceType = "FOLDER"),
+                    (0 until 9).map { index ->
+                        BookTrack(
+                            0,
+                            index,
+                            "content://com.android.externalstorage.documents/tree/primary%3ATracksTest/document/primary%3ATracksTest%2Ftrack%20$index.mp3",
+                            "Folder Track $index",
+                            (index + 1) * 60_000L,
+                        )
+                    },
+                )
+                fileBookId = bookDao.insert(
+                    Book(sourceUri = "content://media/document/primary%3ASingle.mp3", title = "Details Tracks File", createdAt = 2),
+                )
+            }
+            compose.onNode(
+                hasClickAction() and hasAnyDescendant(hasText("Details Tracks Folder")) and
+                    hasAnyDescendant(hasContentDescription("Book details")),
+                useUnmergedTree = true,
+            ).performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("Details Tracks Folder").fetchSemanticsNodes().isNotEmpty()
+            }
+            val section = compose.onNode(hasTestTag("book-tracks-section"))
+            section.performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("1. Folder Track 0").assertIsDisplayed()
+            compose.onNodeWithText("7. Folder Track 6").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("8. Folder Track 7").assertDoesNotExist()
+            val showAll = compose.onNode(hasTestTag("show-all-tracks"))
+            showAll.performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Show all 9 tracks").assertIsDisplayed()
+            showAll.performClick()
+            compose.onNodeWithText("All tracks").assertIsDisplayed()
+            val list = compose.onNode(hasTestTag("all-tracks-list"))
+            list.assertIsDisplayed()
+            // Assert first-row location lines before scrolling; after scrolling to the last item
+            // row 1 may be out of the viewport (and out of composition) on shorter screens.
+            compose.onNodeWithText("File: track 0.mp3").assertIsDisplayed()
+            // Every row renders the same folder line, so match the first occurrence only.
+            compose.onAllNodesWithText("Folder: TracksTest").onFirst().assertIsDisplayed()
+            list.performScrollToNode(hasText("9. Folder Track 8"))
+            compose.onNodeWithText("9. Folder Track 8").assertIsDisplayed()
+            compose.onNodeWithText("File: track 8.mp3").assertIsDisplayed()
+            // First back leaves the all-tracks screen, second back leaves the details screen.
+            pressBack()
+            pressBack()
+            compose.onNode(hasTestTag("book-tracks-section")).assertDoesNotExist()
+            compose.onNode(
+                hasClickAction() and hasAnyDescendant(hasText("Details Tracks File")) and
+                    hasAnyDescendant(hasContentDescription("Book details")),
+                useUnmergedTree = true,
+            ).performClick()
+            compose.onNodeWithText("1. Details Tracks File").performScrollTo().assertIsDisplayed()
+            compose.onNode(hasTestTag("show-all-tracks")).assertDoesNotExist()
+        } finally {
+            runBlocking {
+                if (folderBookId != 0L) bookDao.delete(folderBookId)
+                if (fileBookId != 0L) bookDao.delete(fileBookId)
+            }
         }
     }
 }

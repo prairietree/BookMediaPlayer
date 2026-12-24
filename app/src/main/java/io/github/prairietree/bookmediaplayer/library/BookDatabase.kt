@@ -182,6 +182,9 @@ interface BookDao {
     @Query("SELECT * FROM book_tracks WHERE bookId = :bookId ORDER BY trackIndex")
     suspend fun findTracks(bookId: Long): List<BookTrack>
 
+    @Query("SELECT * FROM book_tracks WHERE bookId = :bookId ORDER BY trackIndex")
+    fun observeTracks(bookId: Long): Flow<List<BookTrack>>
+
     @Query(
         "SELECT CASE WHEN sourceType = 'FILE' THEN 1 ELSE " +
             "(SELECT COUNT(*) FROM book_tracks WHERE bookId = books.id) END " +

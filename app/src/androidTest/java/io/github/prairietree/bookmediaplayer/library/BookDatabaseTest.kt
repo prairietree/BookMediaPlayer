@@ -45,6 +45,23 @@ class BookDatabaseTest {
     }
 
     @Test
+    fun observeTracksEmitsTracksInIndexOrder() = runBlocking {
+        val dao = database.bookDao()
+        val id = dao.insertBookWithTracks(
+            Book(sourceUri = "content://tree", title = "Folder Book", createdAt = 1, sourceType = "FOLDER"),
+            listOf(
+                BookTrack(0, 2, "uri-3", "Third", 30_000),
+                BookTrack(0, 0, "uri-1", "First", 10_000),
+                BookTrack(0, 1, "uri-2", "Second", null),
+            ),
+        )
+
+        val tracks = dao.observeTracks(id).first()
+        assertEquals(listOf("First", "Second", "Third"), tracks.map { it.title })
+        assertEquals(listOf(0, 1, 2), tracks.map { it.trackIndex })
+    }
+
+    @Test
     fun backfillRestoresProgressForExistingSingleFileBook() = runBlocking {
         val dao = database.bookDao()
         val id = dao.insert(Book(sourceUri = "content://audio/1", title = "Old", createdAt = 1, positionMs = 30_000))

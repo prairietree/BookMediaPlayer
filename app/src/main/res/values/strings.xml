@@ -107,6 +107,14 @@
     <string name="saved_progress_label">Saved progress</string>
     <string name="book_information_unknown">Unknown</string>
     <string name="book_information_not_started">Not started</string>
+    <string name="book_tracks_title">Tracks</string>
+    <string name="book_tracks_show_all">Show all %1$d tracks</string>
+    <string name="all_tracks_title">All tracks</string>
+    <string name="track_row_title">%1$d. %2$s</string>
+    <string name="track_file_name">File: %1$s</string>
+    <string name="track_folder_path">Folder: %1$s</string>
+    <string name="track_folder_root">Folder: /</string>
+    <string name="no_tracks_found">No tracks found</string>
     <plurals name="book_information_track_count">
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>
