@@ -57,6 +57,10 @@
     <string name="save">Save</string>
     <string name="book_not_found">This book is no longer in the library.</string>
     <string name="reset_progress">Reset progress</string>
+    <string name="danger_zone">Danger zone</string>
+    <string name="danger_zone_description">These actions cannot be undone.</string>
+    <string name="reset_progress_confirm_title">Reset this book\'s progress?</string>
+    <string name="reset_progress_confirm_message">The saved listening position for "%1$s" will be cleared and it will be marked as unstarted. If it is currently playing, playback will stop. The audio file is not deleted.</string>
     <string name="remove_book">Remove book</string>
     <string name="remove_book_confirm_title">Remove this book?</string>
     <string name="remove_book_confirm_message">"%1$s" will be removed from your library. Your saved listening position for it will be lost. The underlying audio file is not deleted.</string>

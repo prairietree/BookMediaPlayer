@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
@@ -45,7 +46,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class PlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val writerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val saves = Channel<SaveRequest>(Channel.UNLIMITED)
+    private val saves = Channel<WriteRequest>(Channel.UNLIMITED)
     private val openMutex = Mutex()
     private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
@@ -55,6 +56,8 @@ class PlaybackService : MediaSessionService() {
     private var hasPlayed = false
     private var lastPlayedAt: Long? = null
     private var finished = false
+    private var resettingProgress = false
+    private var stoppingForRemoval = false
 
     private data class SaveRequest(
         val id: Long,
@@ -65,27 +68,47 @@ class PlaybackService : MediaSessionService() {
         val result: CompletableDeferred<Boolean>? = null,
     )
 
+    // Reset requests travel through the same channel as saves so they are applied
+    // after any already-queued progress save for the same book.
+    private sealed interface WriteRequest {
+        data class Save(val request: SaveRequest) : WriteRequest
+        data class Reset(val id: Long, val result: CompletableDeferred<Int>) : WriteRequest
+    }
+
     private lateinit var writer: Job
 
     override fun onCreate() {
         super.onCreate()
         writer = writerScope.launch {
             val dao = BookDatabase.getInstance(applicationContext).bookDao()
-            for (request in saves) {
-                try {
-                    dao.savePlayback(
-                        request.id,
-                        request.trackIndex,
-                        request.position,
-                        request.playedAt,
-                        request.finished,
-                    )
-                    request.result?.complete(true)
-                } catch (error: SQLiteException) {
-                    Log.e(TAG, "Failed to save playback position", error)
-                    request.result?.complete(false)
-                    Handler(Looper.getMainLooper()).post {
-                        mediaSession?.broadcastCustomCommand(SessionCommand(COMMAND_SAVE_ERROR, Bundle.EMPTY), Bundle.EMPTY)
+            for (write in saves) {
+                when (write) {
+                    is WriteRequest.Save -> {
+                        val request = write.request
+                        try {
+                            dao.savePlayback(
+                                request.id,
+                                request.trackIndex,
+                                request.position,
+                                request.playedAt,
+                                request.finished,
+                            )
+                            request.result?.complete(true)
+                        } catch (error: SQLiteException) {
+                            Log.e(TAG, "Failed to save playback position", error)
+                            request.result?.complete(false)
+                            Handler(Looper.getMainLooper()).post {
+                                mediaSession?.broadcastCustomCommand(SessionCommand(COMMAND_SAVE_ERROR, Bundle.EMPTY), Bundle.EMPTY)
+                            }
+                        }
+                    }
+                    is WriteRequest.Reset -> try {
+                        write.result.complete(dao.resetProgress(write.id))
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Failed to reset book progress", error)
+                        write.result.complete(-1)
                     }
                 }
             }
@@ -97,6 +120,7 @@ class PlaybackService : MediaSessionService() {
         player = ExoPlayer.Builder(this).setAudioAttributes(audioAttributes, true).build()
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (resettingProgress || stoppingForRemoval) return
                 if (isPlaying) {
                     hasPlayed = true
                     finished = false
@@ -109,6 +133,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (resettingProgress || stoppingForRemoval) return
                 if (playbackState == Player.STATE_ENDED && hasPlayed) {
                     finished = true
                     enqueueSave()
@@ -116,6 +141,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (resettingProgress || stoppingForRemoval) return
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && hasPlayed) {
                     if (player.isPlaying) lastPlayedAt = System.currentTimeMillis()
                     enqueueSave()
@@ -127,6 +153,7 @@ class PlaybackService : MediaSessionService() {
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
+                if (resettingProgress || stoppingForRemoval) return
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     finished = false
                     enqueueSave(allowPreviouslyPlayed = true)
@@ -134,6 +161,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (resettingProgress || stoppingForRemoval) return
                 if (playWhenReady && hasPlayed && !finished) {
                     val target = resumePosition(player.currentPosition, lastPlayedAt, System.currentTimeMillis())
                     if (target != player.currentPosition) player.seekTo(target)
@@ -148,6 +176,8 @@ class PlaybackService : MediaSessionService() {
                     commands.add(SessionCommand(COMMAND_RESTORE, Bundle.EMPTY))
                     commands.add(SessionCommand(COMMAND_SET_SPEED, Bundle.EMPTY))
                     commands.add(SessionCommand(COMMAND_SET_SLEEP_TIMER, Bundle.EMPTY))
+                    commands.add(SessionCommand(COMMAND_RESET_PROGRESS, Bundle.EMPTY))
+                    commands.add(SessionCommand(COMMAND_STOP_FOR_REMOVAL, Bundle.EMPTY))
                 }
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(commands.build())
@@ -215,6 +245,36 @@ class PlaybackService : MediaSessionService() {
                                     setSleepTimer(durationMs)
                                     SessionResult.RESULT_SUCCESS
                                 }
+                            }
+                            result.set(SessionResult(code))
+                        }
+                        result
+                    }
+                    COMMAND_RESET_PROGRESS -> {
+                        val id = args.getLong(ARG_BOOK_ID, -1)
+                        if (id <= 0) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                        val result = SettableFuture.create<SessionResult>()
+                        serviceScope.launch {
+                            val code = try {
+                                openMutex.withLock { resetBookProgress(id) }
+                            } catch (error: CancellationException) {
+                                result.set(SessionResult(SessionResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                                throw error
+                            }
+                            result.set(SessionResult(code))
+                        }
+                        result
+                    }
+                    COMMAND_STOP_FOR_REMOVAL -> {
+                        val id = args.getLong(ARG_BOOK_ID, -1)
+                        if (id <= 0) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                        val result = SettableFuture.create<SessionResult>()
+                        serviceScope.launch {
+                            val code = try {
+                                openMutex.withLock { stopBookForRemoval(id) }
+                            } catch (error: CancellationException) {
+                                result.set(SessionResult(SessionResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                                throw error
                             }
                             result.set(SessionResult(code))
                         }
@@ -373,6 +433,73 @@ class PlaybackService : MediaSessionService() {
         return SessionResult.RESULT_SUCCESS
     }
 
+    private suspend fun resetBookProgress(id: Long): Int {
+        val active = bookId == id
+        if (active) {
+            // Pause under the guard first so no listener or periodic save can
+            // enqueue a stale position before the reset is applied.
+            resettingProgress = true
+            try {
+                player.pause()
+                setSleepTimer(0)
+            } finally {
+                resettingProgress = false
+            }
+        }
+        val updated = CompletableDeferred<Int>()
+        if (saves.trySend(WriteRequest.Reset(id, updated)).isFailure) {
+            Log.e(TAG, "Playback position queue is closed")
+            return SessionResult.RESULT_ERROR_IO
+        }
+        val rows = try {
+            withTimeoutOrNull(RESET_TIMEOUT_MS) { updated.await() }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to reset book progress", error)
+            return SessionResult.RESULT_ERROR_IO
+        } ?: run {
+            Log.e(TAG, "Timed out resetting progress for book $id")
+            return SessionResult.RESULT_ERROR_IO
+        }
+        if (rows < 0) return SessionResult.RESULT_ERROR_IO
+        if (rows == 0) {
+            Log.w(TAG, "Cannot reset progress for missing book $id")
+            return SessionResult.RESULT_ERROR_BAD_VALUE
+        }
+        if (active) {
+            resettingProgress = true
+            try {
+                player.seekTo(0, 0)
+                hasPlayed = false
+                lastPlayedAt = null
+                finished = false
+            } finally {
+                resettingProgress = false
+            }
+        }
+        return SessionResult.RESULT_SUCCESS
+    }
+
+    private suspend fun stopBookForRemoval(id: Long): Int {
+        if (bookId != id) return SessionResult.RESULT_SUCCESS
+        stoppingForRemoval = true
+        try {
+            player.pause()
+            setSleepTimer(0)
+            titleObserver?.cancel()
+            titleObserver = null
+            hasPlayed = false
+            lastPlayedAt = null
+            finished = false
+            bookId = null
+            player.clearMediaItems()
+        } finally {
+            stoppingForRemoval = false
+        }
+        return SessionResult.RESULT_SUCCESS
+    }
+
     private fun enqueueSave(result: CompletableDeferred<Boolean>? = null, allowPreviouslyPlayed: Boolean = false) {
         val id = bookId
         val playedAt = lastPlayedAt
@@ -389,7 +516,7 @@ class PlaybackService : MediaSessionService() {
             finished,
             result,
         )
-        if (saves.trySend(request).isFailure) {
+        if (saves.trySend(WriteRequest.Save(request)).isFailure) {
             Log.e(TAG, "Playback position queue is closed")
             result?.complete(false)
         }
@@ -398,7 +525,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onDestroy() {
-        if (hasPlayed) enqueueSave()
+        if (hasPlayed && !resettingProgress && !stoppingForRemoval) enqueueSave()
         serviceScope.cancel()
         saves.close()
         val saved = runBlocking { withTimeoutOrNull(2_000) { writer.join(); true } ?: false }
@@ -418,10 +545,13 @@ class PlaybackService : MediaSessionService() {
         const val COMMAND_METADATA_ERROR = "io.github.prairietree.bookmediaplayer.METADATA_ERROR"
         const val COMMAND_SET_SPEED = "io.github.prairietree.bookmediaplayer.SET_SPEED"
         const val COMMAND_SET_SLEEP_TIMER = "io.github.prairietree.bookmediaplayer.SET_SLEEP_TIMER"
+        const val COMMAND_RESET_PROGRESS = "io.github.prairietree.bookmediaplayer.RESET_PROGRESS"
+        const val COMMAND_STOP_FOR_REMOVAL = "io.github.prairietree.bookmediaplayer.STOP_FOR_REMOVAL"
         const val ARG_BOOK_ID = "book_id"
         const val ARG_SPEED = "speed"
         const val ARG_TIMER_DURATION_MS = "timer_duration_ms"
         const val ARG_TIMER_DEADLINE = "timer_deadline"
         private const val MAX_SLEEP_TIMER_MS = 90 * 60 * 1_000L
+        private const val RESET_TIMEOUT_MS = 5_000L
     }
 }

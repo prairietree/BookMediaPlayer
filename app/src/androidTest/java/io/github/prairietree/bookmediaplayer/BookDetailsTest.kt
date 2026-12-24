@@ -245,13 +245,18 @@ class BookDetailsTest {
                 useUnmergedTree = true,
             ).performClick()
             compose.onNodeWithText("Reset progress").performScrollTo().performClick()
+            compose.onNodeWithText("Reset this book's progress?").assertIsDisplayed()
+            compose.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+            compose.onNodeWithText("Details Test Other").assertIsDisplayed()
+            compose.onNodeWithText("Reset progress").performScrollTo().performClick()
+            compose.onNode(hasText("Reset progress") and hasAnyAncestor(isDialog())).performClick()
             compose.waitUntil(5_000) {
                 compose.onAllNodes(hasText("Saved progress: 0:00:00 / 0:02:00"))
                     .fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("Remove book").performScrollTo().performClick()
             compose.onNodeWithText("Remove this book?").assertIsDisplayed()
-            compose.onNodeWithText("Cancel").performClick()
+            compose.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
             compose.onNodeWithText("Details Test Other").assertIsDisplayed()
             compose.onNodeWithText("Remove book").performClick()
             compose.onNode(hasText("Remove book") and hasAnyAncestor(isDialog())).performClick()
@@ -268,6 +273,81 @@ class BookDetailsTest {
             compose.runOnIdle { controller.pause(); controller.release() }
             context.stopService(Intent(context, PlaybackService::class.java))
             runBlocking { ids.forEach { dao.delete(it) } }
+            audio.delete()
+        }
+    }
+
+    @Test
+    fun resettingAndRemovingActiveBookStopsPlaybackBeforeChanges() {
+        val context = compose.activity
+        val dao = BookDatabase.getInstance(context).bookDao()
+        val audio = File.createTempFile("details-active-test-", ".wav", context.cacheDir)
+        val dataSize = 60 * 8_000 * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray(Charsets.US_ASCII))
+            .putInt(36 + dataSize)
+            .put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+            .putInt(16).putShort(1).putShort(1).putInt(8_000)
+            .putInt(16_000).putShort(2).putShort(16)
+            .put("data".toByteArray(Charsets.US_ASCII)).putInt(dataSize)
+        audio.outputStream().use { it.write(header.array()); it.write(ByteArray(dataSize)) }
+        val bookId = runBlocking {
+            dao.insert(Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Active Test", createdAt = 1, lastPlayedAt = Long.MAX_VALUE))
+        }
+        lateinit var future: com.google.common.util.concurrent.ListenableFuture<MediaController>
+        compose.runOnIdle {
+            future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }
+        val controller = future.get(15, TimeUnit.SECONDS)
+        try {
+            val bookRow = hasClickAction() and
+                hasAnyDescendant(hasText("Details Active Test")) and
+                hasAnyDescendant(hasContentDescription("Book details"))
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(bookRow and isEnabled(), useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(bookRow, useUnmergedTree = true).performClick()
+            compose.waitUntil(10_000) {
+                var playing = false
+                compose.runOnIdle { playing = controller.isPlaying && controller.currentMediaItem?.mediaId == bookId.toString() }
+                playing
+            }
+            compose.onNode(
+                hasContentDescription("Book details") and
+                    hasAnyAncestor(hasAnyChild(hasText("Details Active Test"))),
+                useUnmergedTree = true,
+            ).performClick()
+            // Reset the active book: playback must stop at position 0 and never autoplay.
+            compose.onNodeWithText("Reset progress").performScrollTo().performClick()
+            compose.onNode(hasText("Reset progress") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitUntil(5_000) {
+                var reset = false
+                compose.runOnIdle { reset = !controller.isPlaying && controller.currentPosition == 0L }
+                reset
+            }
+            compose.runOnIdle {
+                assertEquals(0L, runBlocking { dao.findById(bookId)!!.positionMs })
+            }
+            compose.waitUntil(2_000) {
+                var stillStopped = false
+                compose.runOnIdle { stillStopped = !controller.isPlaying }
+                stillStopped
+            }
+            // Remove the active book: playback must be cleared before the row is deleted.
+            compose.onNodeWithText("Remove book").performScrollTo().performClick()
+            compose.onNode(hasText("Remove book") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitUntil(5_000) {
+                var removed = false
+                compose.runOnIdle { removed = controller.mediaItemCount == 0 && runBlocking { dao.findById(bookId) } == null }
+                removed
+            }
+            compose.onNodeWithText("My Books").assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            runBlocking { dao.delete(bookId) }
             audio.delete()
         }
     }

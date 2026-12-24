@@ -57,6 +57,8 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
@@ -168,6 +170,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     var bookPendingRemoval by remember { mutableStateOf<Book?>(null) }
+    var bookPendingReset by remember { mutableStateOf<Book?>(null) }
     var menuScreen by rememberSaveable { mutableStateOf<MenuScreen?>(null) }
     var pendingManageTags by remember { mutableStateOf(false) }
     var showAddBookSheet by rememberSaveable { mutableStateOf(false) }
@@ -258,18 +261,42 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
         )
     }
 
+    bookPendingReset?.let { book ->
+        AlertDialog(
+            onDismissRequest = { bookPendingReset = null },
+            icon = { Icon(Icons.Default.Info, contentDescription = null) },
+            title = { Text(stringResource(R.string.reset_progress_confirm_title)) },
+            text = { Text(stringResource(R.string.reset_progress_confirm_message, book.displayTitle())) },
+            confirmButton = {
+                TextButton(onClick = {
+                    playback.resetProgress(book.id)
+                    bookPendingReset = null
+                }) { Text(stringResource(R.string.reset_progress)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { bookPendingReset = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
     bookPendingRemoval?.let { book ->
         AlertDialog(
             onDismissRequest = { bookPendingRemoval = null },
+            icon = { Icon(Icons.Default.Info, contentDescription = null) },
             title = { Text(stringResource(R.string.remove_book_confirm_title)) },
             text = { Text(stringResource(R.string.remove_book_confirm_message, book.displayTitle())) },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.removeBook(book.id) {
-                        if (detailsBookId == book.id) detailsBookId = null
-                    }
-                    bookPendingRemoval = null
-                }) { Text(stringResource(R.string.remove_book)) }
+                Button(
+                    onClick = {
+                        playback.stopBookForRemoval(book.id) {
+                            viewModel.removeBook(book.id) {
+                                if (detailsBookId == book.id) detailsBookId = null
+                            }
+                        }
+                        bookPendingRemoval = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text(stringResource(R.string.remove_book)) }
             },
             dismissButton = {
                 TextButton(onClick = { bookPendingRemoval = null }) { Text(stringResource(R.string.cancel)) }
@@ -302,7 +329,7 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
             onBack = { detailsBookId = null },
             onEditTitle = viewModel::clearError,
             onSaveTitle = { title, onSaved -> viewModel.renameBook(id, title, onSaved) },
-            onResetProgress = { viewModel.resetProgress(id) },
+            onResetProgress = { state.books.find { it.id == id }?.let { bookPendingReset = it } },
             onRequestRemove = {
                 state.books.find { it.id == id }?.let { bookPendingRemoval = it }
             },
@@ -1373,10 +1400,43 @@ private fun BookDetailsScreen(
                         onUnassignTag = onUnassignTag,
                         onManageTags = onManageTags,
                     )
-                    TextButton(onClick = onResetProgress) { Text(stringResource(R.string.reset_progress)) }
-                    TextButton(onClick = onRequestRemove) { Text(stringResource(R.string.remove_book)) }
+                    DangerZoneSection(
+                        onResetProgress = onResetProgress,
+                        onRequestRemove = onRequestRemove,
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DangerZoneSection(
+    onResetProgress: () -> Unit,
+    onRequestRemove: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.danger_zone),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Text(
+            stringResource(R.string.danger_zone_description),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(onClick = onResetProgress) {
+            Icon(Icons.Default.Replay, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.reset_progress))
+        }
+        Button(
+            onClick = onRequestRemove,
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+        ) {
+            Icon(Icons.Default.Delete, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.remove_book))
         }
     }
 }

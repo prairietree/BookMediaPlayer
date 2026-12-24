@@ -224,7 +224,7 @@ interface BookDao {
         "UPDATE books SET trackIndex = 0, positionMs = 0, isFinished = 0, lastPlayedAt = NULL, " +
             "elapsedBeforeCurrentTrackMs = 0 WHERE id = :id",
     )
-    suspend fun resetProgress(id: Long)
+    suspend fun resetProgress(id: Long): Int
 }
 
 @Dao

@@ -19,13 +19,17 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.prairietree.bookmediaplayer.R
+import io.github.prairietree.bookmediaplayer.library.BookDatabase
 import java.util.concurrent.ExecutionException
+import android.database.sqlite.SQLiteException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PlaybackState(
     val isConnected: Boolean = false,
@@ -207,6 +211,67 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(error = R.string.playback_speed_error) }
             } finally {
                 _state.update { it.copy(isChangingSpeed = false) }
+            }
+        }, executor)
+    }
+
+    fun resetProgress(id: Long) {
+        val player = controller
+        if (player == null) {
+            // No live session to stop; fall back to a Room-only reset.
+            viewModelScope.launch {
+                try {
+                    withContext(Dispatchers.IO) { BookDatabase.getInstance(getApplication()).bookDao().resetProgress(id) }
+                } catch (error: SQLiteException) {
+                    Log.e(TAG, "Failed to reset book progress", error)
+                    _state.update { it.copy(error = R.string.library_save_error) }
+                }
+            }
+            return
+        }
+        val args = Bundle().apply { putLong(PlaybackService.ARG_BOOK_ID, id) }
+        val result = player.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_RESET_PROGRESS, Bundle.EMPTY), args)
+        result.addListener({
+            try {
+                if (result.get().resultCode != SessionResult.RESULT_SUCCESS) {
+                    Log.e(TAG, "Failed to reset book progress")
+                    _state.update { it.copy(error = R.string.library_save_error) }
+                }
+            } catch (error: ExecutionException) {
+                Log.e(TAG, "Failed to reset book progress", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                Log.e(TAG, "Resetting book progress interrupted", error)
+                _state.update { it.copy(error = R.string.library_save_error) }
+            }
+        }, executor)
+    }
+
+    fun stopBookForRemoval(id: Long, onStopped: () -> Unit) {
+        val player = controller
+        if (player == null) {
+            // No live session owned by this process to stop; proceed with removal.
+            onStopped()
+            return
+        }
+        val args = Bundle().apply { putLong(PlaybackService.ARG_BOOK_ID, id) }
+        val result = player.sendCustomCommand(SessionCommand(PlaybackService.COMMAND_STOP_FOR_REMOVAL, Bundle.EMPTY), args)
+        result.addListener({
+            try {
+                if (result.get().resultCode == SessionResult.RESULT_SUCCESS) {
+                    onStopped()
+                } else {
+                    Log.e(TAG, "Failed to stop book for removal")
+                    _state.update { it.copy(error = R.string.playback_open_error) }
+                }
+            } catch (error: ExecutionException) {
+                Log.e(TAG, "Failed to stop book for removal", error)
+                _state.update { it.copy(error = R.string.playback_open_error) }
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                Log.e(TAG, "Stopping book for removal interrupted", error)
+                _state.update { it.copy(error = R.string.playback_open_error) }
             }
         }, executor)
     }
