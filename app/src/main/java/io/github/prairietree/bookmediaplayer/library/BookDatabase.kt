@@ -25,6 +25,9 @@ data class Book(
     val title: String,
     val createdAt: Long,
     val lastPlayedAt: Long? = null,
+    val startedAt: Long? = null,
+    val completedAt: Long? = null,
+    @ColumnInfo(defaultValue = "0") val dateHistoryKnown: Boolean = true,
     @ColumnInfo(defaultValue = "0") val positionMs: Long = 0,
     @ColumnInfo(defaultValue = "0") val isFinished: Boolean = false,
     @ColumnInfo(defaultValue = "'FILE'") val sourceType: String = "FILE",
@@ -179,6 +182,13 @@ interface BookDao {
     @Query("SELECT * FROM book_tracks WHERE bookId = :bookId ORDER BY trackIndex")
     suspend fun findTracks(bookId: Long): List<BookTrack>
 
+    @Query(
+        "SELECT CASE WHEN sourceType = 'FILE' THEN 1 ELSE " +
+            "(SELECT COUNT(*) FROM book_tracks WHERE bookId = books.id) END " +
+            "FROM books WHERE id = :bookId",
+    )
+    fun observeTrackCount(bookId: Long): Flow<Int>
+
     @Query("UPDATE books SET durationMs = :durationMs WHERE id = :id AND (durationMs IS NULL OR durationMs <= 0)")
     suspend fun updateFileDuration(id: Long, durationMs: Long)
 
@@ -206,7 +216,8 @@ interface BookDao {
 
     @Query(
         "UPDATE books SET trackIndex = :trackIndex, positionMs = :positionMs, lastPlayedAt = :lastPlayedAt, " +
-            "isFinished = :isFinished, elapsedBeforeCurrentTrackMs = COALESCE((SELECT SUM(durationMs) " +
+            "isFinished = :isFinished, startedAt = COALESCE(startedAt, :startedAt), " +
+            "completedAt = COALESCE(completedAt, :completedAt), elapsedBeforeCurrentTrackMs = COALESCE((SELECT SUM(durationMs) " +
             "FROM book_tracks WHERE bookId = :id AND book_tracks.trackIndex < :trackIndex), 0) WHERE id = :id",
     )
     suspend fun savePlayback(
@@ -215,6 +226,8 @@ interface BookDao {
         positionMs: Long,
         lastPlayedAt: Long,
         isFinished: Boolean,
+        startedAt: Long?,
+        completedAt: Long?,
     )
 
     @Query("DELETE FROM books WHERE id = :id")
@@ -272,7 +285,7 @@ interface TagDao {
     fun observeBookTagLabels(): Flow<List<BookTagLabel>>
 }
 
-@Database(entities = [Book::class, BookTrack::class, Tag::class, BookTag::class], version = 7, exportSchema = false)
+@Database(entities = [Book::class, BookTrack::class, Tag::class, BookTag::class], version = 8, exportSchema = false)
 abstract class BookDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
     abstract fun tagDao(): TagDao
@@ -327,6 +340,13 @@ abstract class BookDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_book_tags_tagId ON book_tags (tagId)")
             }
         }
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN startedAt INTEGER")
+                db.execSQL("ALTER TABLE books ADD COLUMN completedAt INTEGER")
+                db.execSQL("ALTER TABLE books ADD COLUMN dateHistoryKnown INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         fun getInstance(context: Context): BookDatabase =
             instance ?: synchronized(this) {
@@ -334,7 +354,10 @@ abstract class BookDatabase : RoomDatabase() {
                     context.applicationContext,
                     BookDatabase::class.java,
                     "books.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                ).addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                )
                     .build().also { instance = it }
             }
     }

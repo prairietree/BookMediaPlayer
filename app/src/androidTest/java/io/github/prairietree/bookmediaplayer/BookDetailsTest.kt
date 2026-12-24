@@ -68,7 +68,7 @@ class BookDetailsTest {
             listOf(
                 dao.insert(Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Test Playing", createdAt = 1, lastPlayedAt = Long.MAX_VALUE)),
                 dao.insertBookWithTracks(
-                    Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Test Other", createdAt = 2, lastPlayedAt = Long.MAX_VALUE - 1, positionMs = 12_000, durationMs = 120_000, sourceType = "FOLDER"),
+                    Book(sourceUri = Uri.fromFile(audio).toString(), title = "Details Test Other", createdAt = 2, lastPlayedAt = Long.MAX_VALUE - 1, positionMs = 12_000, durationMs = 120_000, sourceType = "FOLDER", dateHistoryKnown = false),
                     listOf(
                         BookTrack(0, 0, Uri.fromFile(audio).toString(), "First", 60_000),
                         BookTrack(0, 1, Uri.fromFile(audio).toString(), "Second", 60_000),
@@ -138,6 +138,10 @@ class BookDetailsTest {
             ).performClick()
             compose.onNodeWithText("Details Test Other").assertIsDisplayed()
             compose.onNodeWithText("Saved progress: 0:00:12 / 0:02:00").assertIsDisplayed()
+            compose.onNodeWithText("Started: Unknown").assertIsDisplayed()
+            compose.onNodeWithText("Completed: Unknown").assertIsDisplayed()
+            compose.onNodeWithText("Total duration: 0:02:00").assertIsDisplayed()
+            compose.onNodeWithText("Tracks: 2 tracks").assertIsDisplayed()
             compose.onNodeWithText("Play").assertDoesNotExist()
             val detailsControls = hasAnyAncestor(hasTestTag("details-transport"))
             compose.onNode(hasTestTag("mini-player")).assertIsDisplayed()
@@ -391,6 +395,20 @@ class BookDetailsTest {
                 useUnmergedTree = true,
             ).performClick()
             compose.onNodeWithText("Tags").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Book information").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Added:", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Started: Not started").assertIsDisplayed()
+            compose.onNodeWithText("Completed: Unknown").assertDoesNotExist()
+            compose.onNode(
+                hasText("Saved progress: 0:00:00 / --:--:--") and
+                    hasAnyAncestor(hasTestTag("book-information-section")),
+            ).assertIsDisplayed()
+            compose.onNodeWithText("Total duration: --:--:--").assertIsDisplayed()
+            compose.onNodeWithText("Tracks: 1 track").assertIsDisplayed()
+            val tagsTop = compose.onNodeWithText("Tags").fetchSemanticsNode().boundsInRoot.top
+            val informationTop = compose.onNodeWithText("Book information").fetchSemanticsNode().boundsInRoot.top
+            val dangerZoneTop = compose.onNodeWithText("Danger zone").fetchSemanticsNode().boundsInRoot.top
+            assertTrue(tagsTop < informationTop && informationTop < dangerZoneTop)
             compose.onNodeWithText(fictionLabel).performScrollTo().assertIsDisplayed()
             compose.onNode(hasContentDescription("Remove $fictionLabel from this book")).performScrollTo().performClick()
             compose.waitUntil(5_000) {

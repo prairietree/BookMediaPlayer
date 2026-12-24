@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
@@ -216,6 +217,64 @@ class PlaybackServiceTest {
                 SystemClock.sleep(50)
             }
             assertTrue("Starting playback did not save last played", dao.findById(book)?.lastPlayedAt != null)
+            assertTrue("Starting playback did not save first start", dao.findById(book)?.startedAt != null)
+        } finally {
+            onMain { controller.pause(); controller.release() }
+            context.stopService(Intent(context, PlaybackService::class.java))
+            dao.delete(book)
+            audio.delete()
+        }
+    }
+
+    @Test
+    fun firstPlaybackDatesAreStableAcrossReplayAndReset() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dao = BookDatabase.getInstance(context).bookDao()
+        val audio = File.createTempFile("playback-dates-", ".wav", context.cacheDir)
+        writeSilentWav(audio, 2)
+        val book = dao.insert(Book(sourceUri = Uri.fromFile(audio).toString(), title = "Dates", createdAt = 1))
+        val controller = onMain {
+            MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+                .buildAsync()
+        }.get(15, TimeUnit.SECONDS)
+
+        suspend fun waitFor(condition: suspend () -> Boolean) {
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (!condition() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
+            assertTrue("Playback condition timed out", condition())
+        }
+
+        try {
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, book))
+            waitFor { dao.findById(book)?.startedAt != null }
+            val firstStartedAt = dao.findById(book)!!.startedAt
+            onMain { controller.pause() }
+            waitFor { !onMain { controller.isPlaying } }
+            onMain { controller.play() }
+            waitFor { onMain { controller.isPlaying } }
+            assertEquals(firstStartedAt, dao.findById(book)!!.startedAt)
+
+            onMain { controller.seekTo(1_900) }
+            waitFor { onMain { controller.playbackState == Player.STATE_ENDED } }
+            waitFor { dao.findById(book)?.completedAt != null }
+            val firstCompletedAt = dao.findById(book)!!.completedAt
+
+            val resetArgs = Bundle().apply { putLong(PlaybackService.ARG_BOOK_ID, book) }
+            val resetResult = onMain {
+                controller.sendCustomCommand(
+                    SessionCommand(PlaybackService.COMMAND_RESET_PROGRESS, Bundle.EMPTY),
+                    resetArgs,
+                )
+            }.get(10, TimeUnit.SECONDS)
+            assertEquals(SessionResult.RESULT_SUCCESS, resetResult.resultCode)
+            assertEquals(firstStartedAt, dao.findById(book)!!.startedAt)
+            assertEquals(firstCompletedAt, dao.findById(book)!!.completedAt)
+
+            assertEquals(SessionResult.RESULT_SUCCESS, open(controller, book))
+            waitFor { onMain { controller.isPlaying } }
+            onMain { controller.seekTo(1_900) }
+            waitFor { onMain { controller.playbackState == Player.STATE_ENDED } }
+            assertEquals(firstCompletedAt, dao.findById(book)!!.completedAt)
         } finally {
             onMain { controller.pause(); controller.release() }
             context.stopService(Intent(context, PlaybackService::class.java))

@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,6 +54,7 @@ class BookDatabaseTest {
         val book = dao.findById(id)!!
         assertEquals(90_000L, book.durationMs)
         assertEquals(30_000L, book.elapsedBookTimeMs())
+        assertEquals(1, dao.observeTrackCount(id).first())
     }
 
     @Test
@@ -77,7 +79,7 @@ class BookDatabaseTest {
         assertEquals(100_000L, book.durationMs)
         assertEquals(60_000L, book.elapsedBookTimeMs())
 
-        dao.savePlayback(id, 1, 5_000, 10, false)
+        dao.savePlayback(id, 1, 5_000, 10, false, null, null)
         book = dao.findById(id)!!
         assertEquals(35_000L, book.elapsedBookTimeMs())
     }
@@ -121,7 +123,7 @@ class BookDatabaseTest {
             db.version = 4
         }
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
-            .addMigrations(BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6, BookDatabase.MIGRATION_6_7)
+            .addMigrations(BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6, BookDatabase.MIGRATION_6_7, BookDatabase.MIGRATION_7_8)
             .build()
         try {
             val dao = migrated.bookDao()
@@ -157,7 +159,8 @@ class BookDatabaseTest {
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
             .addMigrations(
                 BookDatabase.MIGRATION_1_2, BookDatabase.MIGRATION_2_3,
-                BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6, BookDatabase.MIGRATION_6_7,
+                BookDatabase.MIGRATION_3_4, BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6,
+                BookDatabase.MIGRATION_6_7, BookDatabase.MIGRATION_7_8,
             )
             .build()
         try {
@@ -183,9 +186,10 @@ class BookDatabaseTest {
         )
         val first = dao.insertBookWithTracks(book, tracks)
         val second = dao.insertBookWithTracks(book, tracks)
-        dao.savePlayback(first, 1, 1200, 100, false)
+        dao.savePlayback(first, 1, 1200, 100, false, null, null)
 
         assertEquals(listOf("Track 1", "Track 2"), dao.findTracks(first).map { it.title })
+        assertEquals(2, dao.observeTrackCount(first).first())
         assertEquals(1, dao.findById(first)!!.trackIndex)
         assertEquals(0, dao.findById(second)!!.trackIndex)
     }
@@ -209,7 +213,8 @@ class BookDatabaseTest {
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
             .addMigrations(
                 BookDatabase.MIGRATION_2_3, BookDatabase.MIGRATION_3_4,
-                BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6, BookDatabase.MIGRATION_6_7,
+                BookDatabase.MIGRATION_4_5, BookDatabase.MIGRATION_5_6,
+                BookDatabase.MIGRATION_6_7, BookDatabase.MIGRATION_7_8,
             )
             .build()
         try {
@@ -237,7 +242,8 @@ class BookDatabaseTest {
                     "sourceUri TEXT NOT NULL, title TEXT NOT NULL, createdAt INTEGER NOT NULL, lastPlayedAt INTEGER, " +
                     "positionMs INTEGER NOT NULL DEFAULT 0, isFinished INTEGER NOT NULL DEFAULT 0, " +
                     "sourceType TEXT NOT NULL DEFAULT 'FILE', trackIndex INTEGER NOT NULL DEFAULT 0, " +
-                    "durationMs INTEGER, elapsedBeforeCurrentTrackMs INTEGER NOT NULL DEFAULT 0)",
+                    "durationMs INTEGER, elapsedBeforeCurrentTrackMs INTEGER NOT NULL DEFAULT 0, " +
+                    "customTitle TEXT, playbackSpeed REAL NOT NULL DEFAULT 1.0)",
             )
             db.execSQL(
                 "CREATE TABLE book_tracks (bookId INTEGER NOT NULL, trackIndex INTEGER NOT NULL, " +
@@ -259,17 +265,21 @@ class BookDatabaseTest {
             db.version = 6
         }
         val migrated = Room.databaseBuilder(context, BookDatabase::class.java, name)
-            .addMigrations(BookDatabase.MIGRATION_6_7)
+            .addMigrations(BookDatabase.MIGRATION_6_7, BookDatabase.MIGRATION_7_8)
             .build()
         try {
             val bookDao = migrated.bookDao()
             val tagDao = migrated.tagDao()
             val book = bookDao.observeBooks().first().single()
             assertEquals("Folder", book.title)
+            assertEquals(1L, book.createdAt)
             assertEquals(2000L, book.positionMs)
             assertEquals(1, book.trackIndex)
             assertEquals(90_000L, book.durationMs)
             assertEquals(5L, book.lastPlayedAt)
+            assertNull(book.startedAt)
+            assertNull(book.completedAt)
+            assertFalse(book.dateHistoryKnown)
             assertEquals(listOf("Track 0", "Track 1"), bookDao.findTracks(book.id).map { it.title })
             assertEquals(emptyList<TagWithCount>(), tagDao.observeTagsWithCounts().first())
             assertEquals(emptyList<Long>(), tagDao.findTagIdsForBook(book.id))

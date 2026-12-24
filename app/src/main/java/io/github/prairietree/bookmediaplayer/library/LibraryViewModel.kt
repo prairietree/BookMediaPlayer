@@ -13,6 +13,7 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
@@ -54,6 +55,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val durationBackfill = Channel<Long>(Channel.UNLIMITED)
     private val attemptedDurationBookIds = mutableSetOf<Long>()
     val state = _state.asStateFlow()
+
+    fun observeTrackCount(bookId: Long): Flow<Int> = dao.observeTrackCount(bookId)
 
     init {
         viewModelScope.launch {

@@ -131,6 +131,8 @@ import io.github.prairietree.bookmediaplayer.library.sortBooks
 import io.github.prairietree.bookmediaplayer.playback.PlaybackState
 import io.github.prairietree.bookmediaplayer.playback.PlaybackViewModel
 import io.github.prairietree.bookmediaplayer.ui.theme.BookMediaPlayerTheme
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -310,8 +312,11 @@ private fun LibraryScreen(viewModel: LibraryViewModel = viewModel()) {
     }
 
     detailsBookId?.let { id ->
+        val trackCountFlow = remember(id) { viewModel.observeTrackCount(id) }
+        val trackCount by trackCountFlow.collectAsStateWithLifecycle(initialValue = 1)
         BookDetailsScreen(
             book = state.books.find { it.id == id },
+            trackCount = trackCount,
             isLoading = state.isLoading,
             error = state.libraryError,
             actionError = state.error,
@@ -1306,6 +1311,7 @@ private fun SingleFileImportPreviewDialog(
 @Composable
 private fun BookDetailsScreen(
     book: Book?,
+    trackCount: Int,
     isLoading: Boolean,
     error: Int?,
     actionError: Int?,
@@ -1385,13 +1391,6 @@ private fun BookDetailsScreen(
                         onSetSpeed = onSetSpeed,
                         onSetSleepTimer = onSetSleepTimer,
                     )
-                    Text(
-                        stringResource(
-                            R.string.saved_progress,
-                            formatTime(book.elapsedBeforeCurrentTrackMs + book.positionMs),
-                            book.durationMs?.let(::formatTime) ?: stringResource(R.string.unknown_duration),
-                        ),
-                    )
                     BookTagsSection(
                         tags = tags,
                         tagsLoading = tagsLoading,
@@ -1400,6 +1399,7 @@ private fun BookDetailsScreen(
                         onUnassignTag = onUnassignTag,
                         onManageTags = onManageTags,
                     )
+                    BookInformationSection(book = book, trackCount = trackCount)
                     DangerZoneSection(
                         onResetProgress = onResetProgress,
                         onRequestRemove = onRequestRemove,
@@ -1409,6 +1409,57 @@ private fun BookDetailsScreen(
         }
     }
 }
+
+@Composable
+private fun BookInformationSection(book: Book, trackCount: Int) {
+    val unknown = stringResource(R.string.book_information_unknown)
+    Column(
+        modifier = Modifier.testTag("book-information-section"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(stringResource(R.string.book_information_title), style = MaterialTheme.typography.titleMedium)
+        BookInformationRow(stringResource(R.string.book_information_added), formatDate(book.createdAt))
+        BookInformationRow(
+            stringResource(R.string.book_information_started),
+            when {
+                !book.dateHistoryKnown -> unknown
+                book.startedAt != null -> formatDate(book.startedAt)
+                else -> stringResource(R.string.book_information_not_started)
+            },
+        )
+        when {
+            !book.dateHistoryKnown -> BookInformationRow(stringResource(R.string.book_information_completed), unknown)
+            book.completedAt != null -> BookInformationRow(
+                stringResource(R.string.book_information_completed),
+                formatDate(book.completedAt),
+            )
+        }
+        BookInformationRow(
+            stringResource(R.string.saved_progress_label),
+            stringResource(
+                R.string.playback_progress,
+                formatTime(book.elapsedBeforeCurrentTrackMs + book.positionMs),
+                book.durationMs?.let(::formatTime) ?: stringResource(R.string.unknown_duration),
+            ),
+        )
+        BookInformationRow(
+            stringResource(R.string.book_information_duration),
+            book.durationMs?.takeIf { it > 0 }?.let(::formatTime) ?: stringResource(R.string.unknown_duration),
+        )
+        BookInformationRow(
+            stringResource(R.string.book_information_tracks),
+            pluralStringResource(R.plurals.book_information_track_count, trackCount, trackCount),
+        )
+    }
+}
+
+@Composable
+private fun BookInformationRow(label: String, value: String) {
+    Text(stringResource(R.string.book_information_row, label, value))
+}
+
+private fun formatDate(timestampMs: Long): String =
+    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(timestampMs))
 
 @Composable
 private fun DangerZoneSection(

@@ -56,6 +56,9 @@ class PlaybackService : MediaSessionService() {
     private var hasPlayed = false
     private var lastPlayedAt: Long? = null
     private var finished = false
+    private var startedAt: Long? = null
+    private var completedAt: Long? = null
+    private var dateHistoryKnown = false
     private var resettingProgress = false
     private var stoppingForRemoval = false
 
@@ -65,6 +68,8 @@ class PlaybackService : MediaSessionService() {
         val position: Long,
         val playedAt: Long,
         val finished: Boolean,
+        val startedAt: Long?,
+        val completedAt: Long?,
         val result: CompletableDeferred<Boolean>? = null,
     )
 
@@ -92,6 +97,8 @@ class PlaybackService : MediaSessionService() {
                                 request.position,
                                 request.playedAt,
                                 request.finished,
+                                request.startedAt,
+                                request.completedAt,
                             )
                             request.result?.complete(true)
                         } catch (error: SQLiteException) {
@@ -122,6 +129,7 @@ class PlaybackService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (resettingProgress || stoppingForRemoval) return
                 if (isPlaying) {
+                    if (dateHistoryKnown && startedAt == null) startedAt = System.currentTimeMillis()
                     hasPlayed = true
                     finished = false
                     lastPlayedAt = System.currentTimeMillis()
@@ -135,6 +143,7 @@ class PlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (resettingProgress || stoppingForRemoval) return
                 if (playbackState == Player.STATE_ENDED && hasPlayed) {
+                    if (dateHistoryKnown && completedAt == null) completedAt = System.currentTimeMillis()
                     finished = true
                     enqueueSave()
                 }
@@ -406,6 +415,9 @@ class PlaybackService : MediaSessionService() {
         hasPlayed = false
         lastPlayedAt = book.lastPlayedAt
         finished = book.isFinished
+        startedAt = book.startedAt
+        completedAt = book.completedAt
+        dateHistoryKnown = book.dateHistoryKnown
         val position = if (book.isFinished) 0 else resumePosition(book.positionMs, book.lastPlayedAt, System.currentTimeMillis())
         player.setMediaItems(items, startIndex, position)
         player.setPlaybackSpeed(book.playbackSpeed)
@@ -492,6 +504,9 @@ class PlaybackService : MediaSessionService() {
             hasPlayed = false
             lastPlayedAt = null
             finished = false
+            startedAt = null
+            completedAt = null
+            dateHistoryKnown = false
             bookId = null
             player.clearMediaItems()
         } finally {
@@ -514,6 +529,8 @@ class PlaybackService : MediaSessionService() {
             player.currentPosition.coerceAtLeast(0),
             playedAt,
             finished,
+            startedAt.takeIf { dateHistoryKnown },
+            completedAt.takeIf { dateHistoryKnown },
             result,
         )
         if (saves.trySend(WriteRequest.Save(request)).isFailure) {

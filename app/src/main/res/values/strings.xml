@@ -97,6 +97,20 @@
     <string name="unknown_duration">--:--:--</string>
     <string name="playback_progress">%1$s / %2$s</string>
     <string name="saved_progress">Saved progress: %1$s / %2$s</string>
+    <string name="book_information_title">Book information</string>
+    <string name="book_information_row">%1$s: %2$s</string>
+    <string name="book_information_added">Added</string>
+    <string name="book_information_started">Started</string>
+    <string name="book_information_completed">Completed</string>
+    <string name="book_information_duration">Total duration</string>
+    <string name="book_information_tracks">Tracks</string>
+    <string name="saved_progress_label">Saved progress</string>
+    <string name="book_information_unknown">Unknown</string>
+    <string name="book_information_not_started">Not started</string>
+    <plurals name="book_information_track_count">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
     <string name="track_label">Track %1$d of %2$d: %3$s</string>
     <string name="track_count_label">Track %1$d of %2$d</string>
     <string name="playback_error">Could not play this file. Check that it is available and supported.</string>
